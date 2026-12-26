@@ -22,7 +22,7 @@ fn cards(ui: &mut egui::Ui, salt: &str, games: &[Value], open: &mut Option<Page>
     egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| {
         ui.horizontal(|ui| {
             for g in games {
-                egui::Frame::group(ui.style()).rounding(10.0).inner_margin(10.0).show(ui, |ui| {
+                crate::theme::card(ui).show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(160.0);
                         image(ui, field(g, "cover_url"), egui::vec2(160.0, 90.0));

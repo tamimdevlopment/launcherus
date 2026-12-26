@@ -6,6 +6,7 @@ mod settings;
 mod telemetry;
 mod ui;
 mod updater;
+mod theme;
 
 use eframe::egui;
 

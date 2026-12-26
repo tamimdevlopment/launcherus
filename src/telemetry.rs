@@ -283,14 +283,14 @@ mod x11 {
         let Ok((conn, screen_num)) = x11rb::connect(None) else { return String::new() };
         let root = conn.setup().roots[screen_num].root;
         let (Ok(net_active), Ok(net_pid)) = (
-            conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").and_then(|c| c.reply()),
-            conn.intern_atom(false, b"_NET_WM_PID").and_then(|c| c.reply()),
+            conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|c| c.reply().ok()),
+            conn.intern_atom(false, b"_NET_WM_PID").ok().and_then(|c| c.reply().ok()),
         ) else { return String::new() };
         let (net_active, net_pid) = (net_active.atom, net_pid.atom);
 
         // Keysym -> keycode, resolved once from the server's current keyboard layout.
         let (min_kc, max_kc) = (conn.setup().min_keycode, conn.setup().max_keycode);
-        let Ok(km) = conn.get_keyboard_mapping(min_kc, max_kc - min_kc + 1).and_then(|c| c.reply()) else {
+        let Some(km) = conn.get_keyboard_mapping(min_kc, max_kc - min_kc + 1).ok().and_then(|c| c.reply().ok()) else {
             return String::new();
         };
         let per = km.keysyms_per_keycode.max(1) as usize;
@@ -326,7 +326,7 @@ mod x11 {
                 "MOUSE2" => 1 << 10,
                 _ => return false,
             };
-            conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.mask & bit != 0)
+            conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| (u16::from(r.mask) & (bit as u16)) != 0)
         };
         record(map, chat_keys, stop, active, window_ok, is_down)
     }

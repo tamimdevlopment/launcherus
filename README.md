@@ -19,7 +19,7 @@ Feature	Description
 🔄 Automatic Updates
 	Checks for new versions on startup and updates your launcher automatically.
 
-✨ Why Launcherus?التصدير إلى "جداول بيانات Google"
+✨ Why Launcherus?
 
 🚀 Download & Install
 
@@ -32,7 +32,7 @@ Windows 10 / 11
 Linux (X11 / Xorg)
 	x64 (64-bit)	Launcherus-v1.0.0-Linux-x64.deb
 
-🚀 Download & Installالتصدير إلى "جداول بيانات Google"
+🚀 Download & Install
 3. Run the setup wizard, create your free account, save your Backup Recovery Codes, and start playing!
 Note: Wayland sessions and macOS are currently not supported.
 

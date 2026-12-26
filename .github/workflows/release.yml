@@ -1,9 +1,10 @@
 name: build-release
 on:
   push: { branches: [main], tags: ['v*'] }
-  pull_request: { branches: [main] }
   workflow_dispatch:
+
 permissions: { contents: read }
+
 jobs:
   build:
     strategy:
@@ -11,8 +12,6 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, arch: x64 }
-          - { os: macos-latest, arch: ARM64, target: aarch64-apple-darwin }
-          - { os: macos-latest, arch: x64, target: x86_64-apple-darwin }
           - { os: ubuntu-latest, arch: x64 }
     runs-on: ${{ matrix.os }}
     env:
@@ -20,46 +19,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
       - name: Set version from tag
         shell: bash
         run: perl -pi -e 's/^version = ".*"/version = "'"${TAG#v}"'"/' Cargo.toml
+
       - run: cargo test
+
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cargo build --release
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$($env:TAG.TrimStart('v'))" "/DTag=$env:TAG" installer\installer.iss
-      - if: runner.os == 'macOS'
-        run: |
-          cargo build --release --target ${{ matrix.target }}
-          APP=stage/Launcherus.app/Contents
-          mkdir -p $APP/MacOS dist
-          cp target/${{ matrix.target }}/release/launcherus $APP/MacOS/
-          cat > $APP/Info.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict>
-          <key>CFBundleExecutable</key><string>launcherus</string>
-          <key>CFBundleIdentifier</key><string>dev.launcherus.app</string>
-          <key>CFBundleName</key><string>Launcherus</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleShortVersionString</key><string>${TAG#v}</string>
-          </dict></plist>
-          EOF
-          codesign --force --deep -s - stage/Launcherus.app
-          hdiutil create -volname Launcherus -srcfolder stage -ov -format UDZO dist/Launcherus-$TAG-macOS-${{ matrix.arch }}.dmg
+
       - if: runner.os == 'Linux'
         run: |
           cargo install cargo-deb --locked
           mkdir -p dist
           cargo deb -o dist/Launcherus-$TAG-Linux-x64.deb
+
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ runner.os }}-${{ matrix.arch }}", path: dist/*, if-no-files-found: error }
+        with:
+          name: "${{ runner.os }}-${{ matrix.arch }}"
+          path: dist/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -77,11 +68,9 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            تاريخ الإصدار: ${{ steps.info.outputs.date }}
+            Release Date: ${{ steps.info.outputs.date }}
 
-            | النظام | الملف |
-            |---|---|
+            | Operating System | Installer Package |
+            | :--- | :--- |
             | Windows x64 | `*-Windows-x64-Setup.exe` |
-            | macOS Apple Silicon | `*-macOS-ARM64.dmg` |
-            | macOS Intel | `*-macOS-x64.dmg` |
-            | Linux x64 | `*-Linux-x64.deb` |
+            | Linux x64 (X11) | `*-Linux-x64.deb` |

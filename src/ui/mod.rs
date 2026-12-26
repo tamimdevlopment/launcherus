@@ -271,7 +271,7 @@ impl Drop for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
-        ctx.set_visuals(if self.settings.light { egui::Visuals::light() } else { egui::Visuals::dark() });
+        crate::theme::apply(ctx, self.settings.light);
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let other = match self.settings.lang {

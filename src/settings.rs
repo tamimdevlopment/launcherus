@@ -85,3 +85,24 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     }
     std::fs::write(path, content).map_err(|e| e.to_string())
 }
+const KEYRING_SERVICE: &str = "launcherus";
+const KEYRING_USER: &str = "session";
+
+/// Stored in the OS's own encrypted credential store (Credential Manager / Keychain /
+/// Secret Service), not as plain text on disk, so it survives an auto-update's restart
+/// without living in an unencrypted file.
+pub fn save_token(token: &str) -> Result<(), String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .and_then(|e| e.set_password(token))
+        .map_err(|e| e.to_string())
+}
+
+pub fn load_token() -> Option<String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?.get_password().ok()
+}
+
+pub fn clear_token() {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        let _ = entry.delete_credential();
+    }
+}

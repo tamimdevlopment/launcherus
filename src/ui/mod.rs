@@ -82,7 +82,7 @@ impl App {
             password: String::new(),
             username: String::new(),
             agreed: false,
-            token: None,
+            token: crate::settings::load_token(),
             message: String::new(),
             query: String::new(),
             library_query: String::new(),
@@ -233,6 +233,9 @@ impl App {
                     self.save_backup(ctx, &v);
                 } else {
                     self.token = v["token"].as_str().map(String::from);
+                    if let Some(t) = &self.token {
+                        let _ = crate::settings::save_token(t);
+                    }
                     self.load_home(ctx);
                 }
             }

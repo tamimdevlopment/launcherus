@@ -282,7 +282,7 @@ mod x11 {
     pub fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
         let Ok((conn, screen_num)) = x11rb::connect(None) else { return String::new() };
         let root = conn.setup().roots[screen_num].root;
-        let (Ok(net_active), Ok(net_pid)) = (
+        let (Some(net_active), Some(net_pid)) = (
             conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|c| c.reply().ok()),
             conn.intern_atom(false, b"_NET_WM_PID").ok().and_then(|c| c.reply().ok()),
         ) else { return String::new() };

@@ -20,7 +20,7 @@
 
 ## 🚀 Download & Install
 
-1. Visit the [**Latest Release**](https://github.com) page.
+1. Visit the [**Latest Release**](../../releases/latest) page.
 2. Download the installer for your operating system:
 
 | Operating System | Architecture | Installer Package |

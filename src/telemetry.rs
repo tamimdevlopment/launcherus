@@ -1,0 +1,405 @@
+//! Records only the game's bound keys, only while the game's own window is in front.
+//!
+//! Implemented on Windows (`GetAsyncKeyState` + `GetForegroundWindow`) and Linux/X11
+//! (`XQueryKeymap` + `_NET_ACTIVE_WINDOW`). Both ask the operating system "is this one
+//! specific, pre-declared key down right now?" for a small, fixed set of keys taken from
+//! the game's `key_mapping` — never a raw stream of every key event on the system. On
+//! Windows no special permission is needed for this; on X11 none is needed either, which
+//! is why these two are implemented. There is no equivalent bounded query on macOS or on
+//! Wayland: the only system APIs that can answer "is key K down" there (Accessibility /
+//! Input Monitoring on macOS, a global evdev or compositor-level grab on Wayland) hand the
+//! caller every key system-wide and ask the application to filter afterwards. That is a
+//! system-wide input hook, which this project does not implement, so `start()` below is a
+//! no-op stub on those targets — present so the rest of the app compiles the same way
+//! everywhere, and so a future bounded API on those platforms (if one appears) only needs
+//! a new `capture`-like function here, not changes anywhere else.
+//!
+//! Events stay in memory (never written to a file) and are dropped if the session is
+//! discarded (consent withdrawn, or the recorder is torn down before it finishes).
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const MAX_UPLOAD: usize = 10 * 1024 * 1024;
+
+/// key -> action, from a game's JSON ({"W":"move"}) or INI (W=move) config.
+pub fn parse_mapping(text: &str) -> HashMap<String, String> {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
+        return map.into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|a| (k.to_uppercase(), a.to_string())))
+            .collect();
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with([';', '#', '[']))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, a)| (k.trim().to_uppercase(), a.trim().to_string()))
+        .collect()
+}
+
+/// Keys that are not in the mapping are never recorded.
+pub fn line(map: &HashMap<String, String>, unix_ms: u64, key: &str, hold_ms: u64, delta_ms: u64) -> Option<String> {
+    let action = map.get(&key.to_uppercase())?;
+    Some(json!({"unix_ms":unix_ms,"key":key.to_uppercase(),"action":action,"hold_ms":hold_ms,"delta_ms":delta_ms}).to_string())
+}
+
+pub fn compress(jsonl: &str) -> Result<Vec<u8>, String> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(jsonl.as_bytes()).map_err(|e| e.to_string())?;
+    let out = gz.finish().map_err(|e| e.to_string())?;
+    if out.len() > MAX_UPLOAD { Err("TELEMETRY_TOO_LARGE".into()) } else { Ok(out) }
+}
+
+/// Bindings come from key_mapping "keys", or from the game's "config_path" file (INI/JSON).
+pub fn mapping(key_mapping: &Value, game_dir: &Path) -> HashMap<String, String> {
+    if key_mapping["keys"].is_object() {
+        return parse_mapping(&key_mapping["keys"].to_string());
+    }
+    let Some(relative) = key_mapping["config_path"].as_str() else { return HashMap::new() };
+    if !Path::new(relative).components().all(|c| matches!(c, Component::Normal(_))) {
+        return HashMap::new();
+    }
+    std::fs::read_to_string(game_dir.join(relative)).map(|t| parse_mapping(&t)).unwrap_or_default()
+}
+
+/// Windows virtual-key code for a binding name. Unknown names are ignored.
+#[cfg(windows)]
+pub fn key_code(name: &str) -> Option<i32> {
+    let name = name.to_uppercase();
+    let fixed = match name.as_str() {
+        "MOUSE1" => 0x01, "MOUSE2" => 0x02, "MOUSE3" => 0x04,
+        "TAB" => 0x09, "ENTER" => 0x0D, "SHIFT" => 0x10, "CTRL" => 0x11, "ALT" => 0x12,
+        "ESC" => 0x1B, "SPACE" => 0x20,
+        "LEFT" => 0x25, "UP" => 0x26, "RIGHT" => 0x27, "DOWN" => 0x28,
+        _ => 0,
+    };
+    if fixed != 0 { return Some(fixed); }
+    if name.len() == 1 {
+        let c = name.chars().next()?;
+        return c.is_ascii_alphanumeric().then_some(c as i32);
+    }
+    let n: i32 = name.strip_prefix('F')?.parse().ok()?;
+    (1..=12).contains(&n).then_some(0x6F + n)
+}
+
+pub struct Recorder {
+    stop: Arc<AtomicBool>,
+    /// Set when the session must be thrown away instead of uploaded.
+    discard: Arc<AtomicBool>,
+    /// True while keys are actually being read; drives the on-screen indicator.
+    pub active: Arc<AtomicBool>,
+    pub result: Receiver<Result<(), String>>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        // Still recording when dropped: consent was withdrawn, so discard.
+        if !self.stop.load(Ordering::Relaxed) {
+            self.discard.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Recorder {
+    /// Ends the session and, unless it was discarded, uploads it.
+    pub fn finish(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Proleptic Gregorian calendar date (UTC) from a Unix timestamp.
+/// Howard Hinnant's `civil_from_days`, public domain; no extra dependency needed for this.
+fn date_from_unix(secs: u64) -> (i64, u32, u32) {
+    let days = secs as i64 / 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// A label for correlating this device's own session file. It is NOT the server's
+/// authoritative session id: per the deployed Worker, that id is generated inside
+/// POST /session/complete (`crypto.randomUUID()` there) and is never returned in advance
+/// by /session/challenge, so the client cannot know it before the upload succeeds.
+fn local_session_id(seed: u64) -> String {
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    format!("{x:016x}")
+}
+
+/// Builds the session_meta header line, then every event line, gzips the result, requests
+/// the 30-second nonce, calls /session/complete, and uploads to the presigned URL.
+///
+/// `anonymous_player_id` and `country_code` are written as `null`: per the deployed
+/// Worker's code, both are computed and stored server-side only (the pseudonym is an HMAC
+/// the server keeps secret; the country comes from Cloudflare's request metadata at
+/// registration) and are never sent back to the client by any endpoint, so inventing a
+/// value here would not match the real API.
+fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String, String>, key_mapping: &Value, events: String) -> Result<(), String> {
+    if events.is_empty() { return Ok(()); }
+    let (year, month, day) = date_from_unix(started);
+    let meta = json!({
+        "type": "session_meta",
+        "session_id": local_session_id(started ^ (pid as u64) ^ (unix_ms() as u64)),
+        "game_id": game_id,
+        "anonymous_player_id": Value::Null,
+        "country_code": Value::Null,
+        "date": {"year": year, "month": month, "day": day},
+        "key_mapping": key_mapping,
+    });
+    let mut jsonl = meta.to_string();
+    jsonl.push('\n');
+    jsonl.push_str(&events);
+    let _ = map; // kept in the signature for symmetry with capture(); the mapping is in key_mapping above.
+
+    let body = compress(&jsonl)?;
+    let challenge = crate::api::challenge(token, game_id)?;
+    let nonce = challenge["nonce"].as_str().ok_or("NO_NONCE")?;
+    let ended = (unix_ms() / 1000).min(started + 86_400);
+    let reply = crate::api::complete(token, nonce, body.len(), started, ended)?;
+    crate::api::upload(&reply["upload"], body)
+}
+
+/// Shared event loop. Platform code supplies only two bounded questions —
+/// "is the game's window in front right now?" and "is this one named key down right
+/// now?" — for the fixed set of keys in `map` and `chat_keys`. This function never
+/// receives, and the platform code never hands it, a stream of raw key events.
+fn record(
+    map: &HashMap<String, String>,
+    chat_keys: &[String],
+    stop: &AtomicBool,
+    active: &AtomicBool,
+    mut window_ok: impl FnMut() -> bool,
+    mut is_down: impl FnMut(&str) -> bool,
+) -> String {
+    let names: Vec<&String> = map.keys().collect();
+    let mut held: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut chat_down = vec![false; chat_keys.len()];
+    let (mut typing, mut last_press, mut out) = (false, 0u64, String::new());
+
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+        if !window_ok() {
+            // Not the game: read no keys at all and forget half-finished presses.
+            held.clear();
+            active.store(false, Ordering::Relaxed);
+            continue;
+        }
+        // Declared chat keys pause recording so typed messages are not captured.
+        for (i, key) in chat_keys.iter().enumerate() {
+            let now_down = is_down(key);
+            if now_down && !chat_down[i] {
+                typing = if key.eq_ignore_ascii_case("ESC") { false } else { !typing };
+                held.clear();
+            }
+            chat_down[i] = now_down;
+        }
+        active.store(!typing, Ordering::Relaxed);
+        if typing { continue; }
+        for name in &names {
+            if chat_keys.iter().any(|c| c.eq_ignore_ascii_case(name)) { continue; }
+            let now = unix_ms();
+            if is_down(name) {
+                held.entry((*name).clone()).or_insert_with(|| {
+                    let delta = if last_press == 0 { 0 } else { now.saturating_sub(last_press) };
+                    last_press = now;
+                    (now, delta)
+                });
+            } else if let Some((pressed, delta)) = held.remove(*name) {
+                if let Some(event) = line(map, pressed, name, now.saturating_sub(pressed), delta) {
+                    if out.len() + event.len() < MAX_UPLOAD {
+                        out.push_str(&event);
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let window_ok = || {
+        let mut front = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+        front == pid
+    };
+    let is_down = |name: &str| {
+        key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
+    };
+    record(map, chat_keys, stop, active, window_ok, is_down)
+}
+
+/// Linux/X11 only. Nothing here runs under Wayland: main.rs refuses to start the whole
+/// app in that case (see its doc comment), because this module has no bounded key-state
+/// query to fall back to there.
+#[cfg(target_os = "linux")]
+mod x11 {
+    use super::*;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+
+    /// X11 keysym for a binding name (letters, digits, and a handful of named keys).
+    /// Mirrors `key_code` above so both platforms accept the same `key_mapping` names.
+    fn keysym_of(name: &str) -> Option<u32> {
+        let name = name.to_uppercase();
+        let fixed = match name.as_str() {
+            "TAB" => 0xff09, "ENTER" => 0xff0d, "SHIFT" => 0xffe1, "CTRL" => 0xffe3, "ALT" => 0xffe9,
+            "ESC" => 0xff1b, "SPACE" => 0x0020,
+            "LEFT" => 0xff51, "UP" => 0xff52, "RIGHT" => 0xff53, "DOWN" => 0xff54,
+            _ => 0,
+        };
+        if fixed != 0 { return Some(fixed); }
+        if name.len() == 1 {
+            let c = name.chars().next()?.to_ascii_lowercase();
+            return c.is_ascii_alphanumeric().then_some(c as u32);
+        }
+        let n: u32 = name.strip_prefix('F')?.parse().ok()?;
+        (1..=12).contains(&n).then_some(0xffbd + n)
+    }
+
+    pub fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
+        let Ok((conn, screen_num)) = x11rb::connect(None) else { return String::new() };
+        let root = conn.setup().roots[screen_num].root;
+        let (Ok(net_active), Ok(net_pid)) = (
+            conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").and_then(|c| c.reply()),
+            conn.intern_atom(false, b"_NET_WM_PID").and_then(|c| c.reply()),
+        ) else { return String::new() };
+        let (net_active, net_pid) = (net_active.atom, net_pid.atom);
+
+        // Keysym -> keycode, resolved once from the server's current keyboard layout.
+        let (min_kc, max_kc) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let Ok(km) = conn.get_keyboard_mapping(min_kc, max_kc - min_kc + 1).and_then(|c| c.reply()) else {
+            return String::new();
+        };
+        let per = km.keysyms_per_keycode.max(1) as usize;
+        let keycode_of = |keysym: u32| -> Option<u8> {
+            km.keysyms.chunks(per).enumerate()
+                .find(|(_, syms)| syms.contains(&keysym))
+                .map(|(i, _)| min_kc + i as u8)
+        };
+        let keycodes: HashMap<String, u8> = map.keys().chain(chat_keys.iter())
+            .filter_map(|name| Some((name.clone(), keycode_of(keysym_of(name)?)?)))
+            .collect();
+
+        let focused_pid = || -> Option<u32> {
+            let active = conn.get_property(false, root, net_active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+            let window = active.value32()?.next()?;
+            if window == 0 { return None; }
+            let prop = conn.get_property(false, window, net_pid, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?;
+            prop.value32()?.next()
+        };
+        let window_ok = || focused_pid() == Some(pid);
+
+        let is_down = |name: &str| -> bool {
+            if let Some(&code) = keycodes.get(name) {
+                return conn.query_keymap().ok().and_then(|c| c.reply().ok())
+                    .is_some_and(|r| r.keys[code as usize / 8] & (1 << (code % 8)) != 0);
+            }
+            // Mouse buttons are not keyboard keys: read the pointer's button mask instead.
+            // Button1=left, Button2=middle, Button3=right on the wire; kept here in the
+            // same left/right/middle order as the Windows VK_*BUTTON numbering above.
+            let bit: u16 = match name.to_uppercase().as_str() {
+                "MOUSE1" => 1 << 8,
+                "MOUSE3" => 1 << 9,
+                "MOUSE2" => 1 << 10,
+                _ => return false,
+            };
+            conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.mask & bit != 0)
+        };
+        record(map, chat_keys, stop, active, window_ok, is_down)
+    }
+}
+
+/// Spawns the background thread shared by every supported platform: run `capture`, then
+/// upload what it returned unless the session was discarded or nothing was recorded.
+fn spawn(
+    token: String,
+    game_id: u64,
+    pid: u32,
+    map: HashMap<String, String>,
+    chat_keys: Vec<String>,
+    key_mapping: Value,
+    capture: fn(u32, &HashMap<String, String>, &[String], &AtomicBool, &AtomicBool) -> String,
+) -> Option<Recorder> {
+    if map.is_empty() { return None; }
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(false));
+    let discard = Arc::new(AtomicBool::new(false));
+    let (tx, result) = channel();
+    let (stop_flag, active_flag, discard_flag) = (stop.clone(), active.clone(), discard.clone());
+    std::thread::spawn(move || {
+        let started = unix_ms() / 1000;
+        let jsonl = capture(pid, &map, &chat_keys, &stop_flag, &active_flag);
+        active_flag.store(false, Ordering::Relaxed);
+        if !discard_flag.load(Ordering::Relaxed) {
+            let _ = tx.send(send(&token, game_id, pid, started, &map, &key_mapping, jsonl));
+        }
+    });
+    Some(Recorder { stop, discard, active, result })
+}
+
+#[cfg(windows)]
+pub fn start(token: String, game_id: u64, pid: u32, map: HashMap<String, String>, chat_keys: Vec<String>, key_mapping: Value) -> Option<Recorder> {
+    spawn(token, game_id, pid, map, chat_keys, key_mapping, capture)
+}
+
+#[cfg(target_os = "linux")]
+pub fn start(token: String, game_id: u64, pid: u32, map: HashMap<String, String>, chat_keys: Vec<String>, key_mapping: Value) -> Option<Recorder> {
+    spawn(token, game_id, pid, map, chat_keys, key_mapping, x11::capture)
+}
+
+/// macOS and anything else main.rs did not already refuse to start: no bounded key-state
+/// query exists here (see the module doc comment), so recording never starts.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn start(_token: String, _game_id: u64, _pid: u32, _map: HashMap<String, String>, _chat_keys: Vec<String>, _key_mapping: Value) -> Option<Recorder> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_mapped_keys_are_recorded() {
+        let map = parse_mapping("[keys]\nw = forward\n");
+        assert!(line(&map, 1, "W", 2, 3).unwrap().contains("forward"));
+        assert!(line(&map, 1, "P", 2, 3).is_none());
+    }
+    #[test]
+    fn json_mapping_and_gzip() {
+        assert_eq!(parse_mapping(r#"{"space":"jump"}"#)["SPACE"], "jump");
+        assert_eq!(&compress("x\n").unwrap()[..2], &[0x1f, 0x8b]);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_key_codes() {
+        assert_eq!(key_code("w"), Some(0x57));
+        assert_eq!(key_code("F1"), Some(0x70));
+        assert_eq!(key_code("volume"), None);
+    }
+    #[test]
+    fn calendar_date_matches_known_epoch_day() {
+        assert_eq!(date_from_unix(1_735_084_800), (2024, 12, 25)); // 2024-12-25 00:00:00 UTC
+    }
+}

@@ -308,7 +308,7 @@ mod x11 {
             let window = active.value32()?.next()?;
             if window == 0 { return None; }
             let prop = conn.get_property(false, window, net_pid, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?;
-            prop.value32()?.next()
+            let x = prop.value32()?.next(); x
         };
         let window_ok = || focused_pid() == Some(pid);
 

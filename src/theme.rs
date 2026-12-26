@@ -1,5 +1,5 @@
 //! A real dark/light theme, built on top of egui's defaults instead of using them as-is.
-use eframe::egui::{self, Color32, CornerRadius, Shadow, Stroke};
+use eframe::egui::{self, Color32, Margin, Rounding, Shadow, Stroke};
 
 /// Launcherus's accent color: a cool green, used for links, selection and the PLAY button.
 const ACCENT: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x84);
@@ -29,7 +29,7 @@ pub fn apply(ctx: &egui::Context, light: bool) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        widget.corner_rounding = CornerRadius::same(8);
+        widget.rounding = Rounding::same(8.0);
         widget.bg_fill = card_bg;
     }
     visuals.widgets.hovered.bg_fill = if light {
@@ -41,9 +41,9 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     visuals.widgets.active.bg_fill = ACCENT;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::BLACK);
 
-    visuals.window_corner_radius = CornerRadius::same(10);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(90) };
+    visuals.window_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(8.0);
+    visuals.window_shadow = Shadow { offset: egui::vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(90) };
     visuals.popup_shadow = visuals.window_shadow;
 
     ctx.set_visuals(visuals);
@@ -51,7 +51,7 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 10.0);
     style.spacing.button_padding = egui::vec2(14.0, 8.0);
-    style.spacing.window_margin = egui::Margin::same(14);
+    style.spacing.window_margin = Margin::same(14.0);
     ctx.set_style(style);
 }
 
@@ -59,7 +59,7 @@ pub fn apply(ctx: &egui::Context, light: bool) {
 /// a rounded, slightly raised frame instead of egui's flat default group.
 pub fn card(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
-        .corner_radius(12)
-        .inner_margin(12)
-        .shadow(Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) })
+        .rounding(12.0)
+        .inner_margin(12.0)
+        .shadow(Shadow { offset: egui::vec2(0.0, 2.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(60) })
 }

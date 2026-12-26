@@ -4,8 +4,9 @@ version = "1.0.0"
 edition = "2021"
 authors = ["Launcherus"]
 description = "Open-source game launcher"
-license = "MIT"
+license = "license"
 [dependencies]
+keyring = "3"
 eframe = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["blocking","json","rustls-tls"] }
 serde_json = "1"

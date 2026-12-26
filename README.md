@@ -2,61 +2,48 @@
 
 [![Download latest](https://img.shields.io/badge/Download-Latest%20release-2ea44f?style=for-the-badge)](../../releases/latest)
 
-| System | Package |
-|---|---|
-| Windows x64 | `.exe` (`*-Windows-x64-Setup.exe`) |
-| macOS Apple Silicon / Intel | `.dmg` (`*-macOS-ARM64.dmg`, `*-macOS-x64.dmg`) |
-| Linux x64 | `.deb` (`*-Linux-x64.deb`) |
+Play PC games for free. Launcherus is a fast, lightweight desktop game launcher built in Rust, featuring instant English and Arabic (RTL) language switching along with Dark and Light themes.
 
-Open-source game launcher (Rust, egui). English and Arabic, dark and light themes.
+✨ Why Launcherus?
 
-## Downloads and privacy
-- Games download over BitTorrent with a direct-link fallback. While a torrent is downloading, your IP address is visible to other peers and data may be uploaded to them.
-- Gameplay input telemetry (Windows only): only the keys a game binds, only while that game's window is in front. It is kept in memory, uploaded when the game closes, and can be turned off in Settings.
 
-## Game `key_mapping` format
-```json
-{
-  "executables": { "windows": "bin/game.exe", "linux": "game", "macos": "game" },
-  "keys": { "W": "forward", "SPACE": "jump", "MOUSE1": "fire" },
-  "chat_keys": ["ENTER", "ESC"]
-}
-```
-Instead of `keys`, `config_path` may point to an INI/JSON file inside the game folder. `chat_keys` pause recording while the player types.
+Feature	Description
+💸 100% Free Game Library
+	Download and play licensed indie and classic PC games completely free—no subscriptions, no paywalls.
+⚡ Hybrid P2P + CDN Engine
+	Combines BitTorrent peer-to-peer speed with high-speed Cloudflare R2 fallback and automatic SHA-256 integrity verification.
+🪶 Ultra-Lightweight Client
+	Built natively in Rust for minimal RAM usage and instant startup, leaving maximum performance for your games.
+🌍 Bilingual & Customizable UI
+	Switch effortlessly between English and Arabic, paired with sleek Dark and Light themes.
+🔄 Automatic Updates
+	Checks for new versions on startup and updates your launcher automatically.
 
-## Platform support
-This build only runs on **Windows** and **Linux under an X11 (Xorg) session**. It refuses to start
-on macOS and on Wayland sessions, with a dialog explaining why, instead of silently doing nothing.
+✨ Why Launcherus?التصدير إلى "جداول بيانات Google"
 
-Telemetry only ever asks the operating system "is this one named, game-bound key down right now?",
-the same kind of bounded, no-special-permission question a game itself commonly makes
-(`GetAsyncKeyState` on Windows, `XQueryKeymap`/`XQueryPointer` on X11). It is never a system-wide
-key-event hook. macOS and Wayland have no equivalent bounded query — the only way to answer that
-question there is a system-wide input hook that sees every keystroke on the machine before any
-filtering happens, so this project does not implement capture on those platforms, which is why
-they are not supported at all in this build.
+🚀 Download & Install
 
-## Telemetry session file (JSONL, before gzip)
-First line — session header:
-```json
-{"type":"session_meta","session_id":"<local-label>","game_id":1,"anonymous_player_id":null,"country_code":null,"date":{"year":2026,"month":12,"day":25},"key_mapping":{...}}
-```
-`session_id` is a local label for this device's own file only. `anonymous_player_id` and
-`country_code` are always `null`: per the deployed server, both are computed and stored
-server-side only and are never returned to the client by any endpoint.
+1. Visit the Latest Release page.
+2. Download the installer for your operating system:
 
-Every later line — one per key release:
-```json
-{"unix_ms":1735135200120,"key":"W","action":"forward","hold_ms":1450,"delta_ms":320}
-```
+Operating System	Architecture	Installer Package
+Windows 10 / 11
+	x64 (64-bit)	Launcherus-v1.0.0-Windows-x64-Setup.exe
+Linux (X11 / Xorg)
+	x64 (64-bit)	Launcherus-v1.0.0-Linux-x64.deb
 
-The file is gzipped (10 MB cap), a nonce is requested from `POST /session/challenge`, and
-`POST /session/complete` is called with exactly the fields the deployed server accepts
-(`nonce`, `size_bytes`, `started_at`, `ended_at`) before the upload and the local file's
-removal from memory.
+🚀 Download & Installالتصدير إلى "جداول بيانات Google"
+3. Run the setup wizard, create your free account, save your Backup Recovery Codes, and start playing!
+Note: Wayland sessions and macOS are currently not supported.
 
-## Build
-GitHub Actions runs `cargo test` and builds the packages. Push a `v*` tag to publish a release.
+🛡️ Radical Transparency & Privacy
 
-## License
-MIT. The bundled DejaVu Sans font has its own license in `assets/`.
+1. Free Access Model: Launcherus provides games free of charge in exchange for collecting anonymized in-game key-press timing telemetry used to train gameplay AI models.
+2. Strict Focus Boundaries: Input telemetry is recorded exclusively while a game window is in the foreground, and pauses automatically whenever in-game chat is open.
+3. Zero Surveillance: Launcherus never captures audio/microphone input, screenshots, screen recordings, or background desktop activity.
+4. Full Control: You can permanently delete your account and halt all data collection at any time via Settings → Delete Account.
+
+📜 License & Copyright
+
+Copyright © 2026 Launcherus. All Rights Reserved.
+Unauthorized copying, modification, redistribution, or commercial use of any part of this software is strictly prohibited. See the LICENSE file for full legal terms.

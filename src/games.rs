@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 #[derive(Default)]
 pub struct Progress {
@@ -136,8 +138,18 @@ fn direct(url: &str, part: &Path, progress: &Progress) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(2));
     }
 }
-
-fn unpack(archive: &Path, target: &Path, sha256: &str) -> Result<(), String> {
+/// Files encrypted by encrypt_game.py are nonce(12) + AES-256-GCM ciphertext.
+fn decrypt(path: &Path, key_b64: &str) -> Result<(), String> {
+    let key = STANDARD.decode(key_b64).map_err(text)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(text)?;
+    let raw = std::fs::read(path).map_err(text)?;
+    if raw.len() < 12 { return Err("ENCRYPTED_FILE_TOO_SHORT".into()); }
+    let (nonce, ciphertext) = raw.split_at(12);
+    let plain = cipher.decrypt(Nonce::from_slice(nonce), ciphertext).map_err(|_| "DECRYPT_FAILED".to_string())?;
+    std::fs::write(path, plain).map_err(text)
+}
+fn unpack(archive: &Path, target: &Path, sha256: &str, key_b64: Option<&str>) -> Result<(), String> {
+    if let Some(key) = key_b64 { decrypt(archive, key)?; }
     if !sha256_of(archive)?.eq_ignore_ascii_case(sha256) {
         return Err("SHA256_MISMATCH".into());
     }
@@ -150,7 +162,7 @@ fn write_license(target: &Path, license: &Option<String>) -> Result<(), String> 
     }
     Ok(())
 }
-pub fn install(root: &Path, id: u64, links: &Links, progress: &Progress) -> Result<(), String> {
+pub fn install(root: &Path, id: u64, links: &Links, progress: &Progress, key_b64: Option<&str>) -> Result<(), String> {
     let target = dir(root, id);
     std::fs::create_dir_all(&target).map_err(text)?;
     let work = root.join(format!("{id}.download"));
@@ -161,16 +173,15 @@ pub fn install(root: &Path, id: u64, links: &Links, progress: &Progress) -> Resu
             let runtime = tokio::runtime::Runtime::new().map_err(text)?;
             runtime.block_on(torrent(source, &work, progress))?;
             let archive = find_zip(&work).ok_or("ARCHIVE_NOT_FOUND")?;
-            unpack(&archive, &target, &links.sha256)
+            unpack(&archive, &target, &links.sha256, key_b64)
         });
     let result = from_torrent.or_else(|torrent_error| -> Result<(), String> {
         let url = links.direct.as_deref().ok_or(torrent_error)?;
         progress.percent.store(0, Ordering::Relaxed);
         let part = work.join("direct.part");
         direct(url, &part, progress)?;
-        unpack(&part, &target, &links.sha256)
+        unpack(&part, &target, &links.sha256, key_b64)
     });
-    let result = result.and_then(|_| write_license(&target, &links.license));
     let _ = std::fs::remove_dir_all(&work);
     result
 }

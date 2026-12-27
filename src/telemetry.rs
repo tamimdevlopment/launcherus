@@ -624,19 +624,24 @@ mod x11 {
     }
 
 
-    pub fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
-        let Ok((conn, screen_num)) = x11rb::connect(None) else { return String::new() };
+    pub fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> CaptureOutput {
+        let empty = || CaptureOutput {
+            events: String::new(),
+            video_mp4: Vec::new(),
+            frame_timestamps_ms: Vec::new(),
+        };
+        let Ok((conn, screen_num)) = x11rb::connect(None) else { return empty() };
         let root = conn.setup().roots[screen_num].root;
         let (Some(net_active), Some(net_pid)) = (
             conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|c| c.reply().ok()),
             conn.intern_atom(false, b"_NET_WM_PID").ok().and_then(|c| c.reply().ok()),
-        ) else { return String::new() };
+        ) else { return empty() };
         let (net_active, net_pid) = (net_active.atom, net_pid.atom);
 
         // Keysym -> keycode, resolved once from the server's current keyboard layout.
         let (min_kc, max_kc) = (conn.setup().min_keycode, conn.setup().max_keycode);
         let Some(km) = conn.get_keyboard_mapping(min_kc, max_kc - min_kc + 1).ok().and_then(|c| c.reply().ok()) else {
-            return String::new();
+            return empty();
         };
         let per = km.keysyms_per_keycode.max(1) as usize;
         let keycode_of = |keysym: u32| -> Option<u8> {

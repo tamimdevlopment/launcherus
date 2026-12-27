@@ -172,13 +172,49 @@ fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String,
 
     let events_count = jsonl.lines().count();
     let body = compress(&jsonl)?;
+    let ended = (unix_ms() / 1000).min(started + 86_400);
+    if upload_session(token, game_id, started, ended, events_count, body.clone()).is_err() {
+        queue(game_id, started, ended, events_count, &body);
+    }
+    Ok(())
+}
+
+fn upload_session(token: &str, game_id: u64, started: u64, ended: u64, events_count: usize, body: Vec<u8>) -> Result<(), String> {
     let challenge = crate::api::challenge(token, game_id)?;
     let nonce = challenge["nonce"].as_str().ok_or("NO_NONCE")?;
-    let ended = (unix_ms() / 1000).min(started + 86_400);
     let reply = crate::api::complete(token, nonce, body.len(), started, ended, events_count)?;
     crate::api::upload(&reply["upload"], body)
 }
 
+fn queue_dir() -> std::path::PathBuf {
+    let d = crate::settings::data_dir().join("pending_telemetry");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn queue(game_id: u64, started: u64, ended: u64, events_count: usize, body: &[u8]) {
+    let name = format!("{game_id}-{started}-{ended}-{events_count}-{}.gz", unix_ms());
+    let _ = std::fs::write(queue_dir().join(name), body);
+}
+
+/// Called once when the launcher starts: uploads anything saved while offline,
+/// deleting each file locally only after the server confirms it arrived.
+pub fn flush_pending(token: &str) {
+    let Ok(entries) = std::fs::read_dir(queue_dir()) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let parts: Vec<&str> = stem.split('-').collect();
+        if parts.len() < 4 { continue; }
+        let (Ok(game_id), Ok(started), Ok(ended), Ok(events_count)) = (
+            parts[0].parse::<u64>(), parts[1].parse::<u64>(), parts[2].parse::<u64>(), parts[3].parse::<usize>(),
+        ) else { continue };
+        let Ok(body) = std::fs::read(&path) else { continue };
+        if upload_session(token, game_id, started, ended, events_count, body).is_ok() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
 /// Shared event loop. Platform code supplies only two bounded questions —
 /// "is the game's window in front right now?" and "is this one named key down right
 /// now?" — for the fixed set of keys in `map` and `chat_keys`. This function never

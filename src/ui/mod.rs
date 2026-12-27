@@ -104,6 +104,9 @@ impl App {
             update: Some(rx),
         };
         if app.token.is_some() { app.load_home(ctx); }
+        if let Some(t) = app.token.clone() {
+            std::thread::spawn(move || telemetry::flush_pending(&t));
+        }
         app
     }
 

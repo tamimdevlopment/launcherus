@@ -55,6 +55,7 @@ pub struct App {
     pub job: Option<Receiver<Job>>,
     pub download: Option<Download>,
     pub running: Option<(u64, std::process::Child)>,
+    pub game_job: Option<crate::winjob::JobHandle>,
     pub confirm_delete: bool,
     update: Option<Receiver<Result<bool, String>>>,
 }
@@ -98,6 +99,7 @@ impl App {
             job: None,
             download: None,
             running: None,
+            game_job: None,
             confirm_delete: false,
             update: Some(rx),
         };
@@ -195,6 +197,7 @@ impl App {
         let folder = games::dir(&self.settings.install_dir, id);
         match std::process::Command::new(exe).current_dir(&folder).spawn() {
             Ok(child) => {
+                self.game_job = crate::winjob::attach(&child);
                 if let Some(token) = self.token.clone() {
                     let chat = key_mapping["chat_keys"].as_array()
                         .map(|a| a.iter().filter_map(|k| k.as_str().map(String::from)).collect())
@@ -213,6 +216,7 @@ impl App {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.game_job = None;
         if let Some(r) = &self.recorder { r.finish(); }
     }
 

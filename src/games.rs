@@ -73,6 +73,7 @@ async fn torrent(source: &str, folder: &Path, progress: &Progress) -> Result<(),
         .ok_or("TORRENT_NO_HANDLE")?;
     let (mut last, mut idle, mut paused) = (0u64, 0u32, false);
     let result = loop {
+        if progress.cancelled.load(Ordering::Relaxed) { break Err("CANCELLED".to_string()); }
         let wanted = progress.paused.load(Ordering::Relaxed);
         if wanted != paused {
             let changed = if wanted { session.pause(&handle).await } else { session.unpause(&handle).await };
@@ -110,7 +111,9 @@ fn direct(url: &str, part: &Path, progress: &Progress) -> Result<(), String> {
                 }
                 if done == 0 { total = res.content_length().unwrap_or(0); }
                 loop {
+                    if progress.cancelled.load(Ordering::Relaxed) { return Err("CANCELLED".into()); }
                     while progress.paused.load(Ordering::Relaxed) {
+                        if progress.cancelled.load(Ordering::Relaxed) { return Err("CANCELLED".into()); }
                         std::thread::sleep(Duration::from_millis(200));
                     }
                     match res.read(&mut buf) {

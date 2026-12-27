@@ -176,16 +176,16 @@ impl App {
         let root = self.settings.install_dir.clone();
         std::thread::spawn(move || {
             let _ = api::acquire(&t, id); // already owned is fine
+            let key = api::decrypt_key(&t, id).ok().and_then(|v| v["key_b64"].as_str().map(String::from));
             let result = api::download_links(&t, id).and_then(|v| {
                 let get = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
                 let links = Links {
                     torrent: get("magnet_uri").or_else(|| get("torrent_url")),
                     direct: get("direct_fallback_url"),
                     sha256: get("sha256_hash").unwrap_or_default(),
-                    license: get("license"),
                 };
-                games::install(&root, id, &links, &shared)
-            });
+            games::install(&root, id, &links, &shared, key.as_deref())
+        });
             let _ = tx.send(result);
             ctx.request_repaint();
         });

@@ -569,11 +569,48 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
 
+    let is_game_pid = |target: u32| -> bool {
+     if target == 0 { return false; }
+     if target == pid { return true; }
+     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+     };
+     unsafe {
+         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+         if snap == INVALID_HANDLE_VALUE { return false; }
+         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+         let mut parents = Vec::new();
+         if Process32FirstW(snap, &mut entry) != 0 {
+             loop {
+                 parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                 if Process32NextW(snap, &mut entry) == 0 { break; }
+             }
+         }
+         CloseHandle(snap);
+
+         let mut curr = target;
+         for _ in 0..5 {
+             if let Some(&(_, parent)) = parents.iter().find(|&&(id, _)| id == curr) {
+                 if parent == pid { return true; }
+                 if parent == 0 || parent == curr { break; }
+                 curr = parent;
+             } else {
+                 break;
+             }
+         }
+         false
+     }
+ };
+
     let window_ok = || {
-        let mut front = 0u32;
-        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
-        front == pid
-    };
+         let mut front = 0u32;
+         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+         is_game_pid(front)
+     };
+
     let is_down = |name: &str| {
         key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
     };

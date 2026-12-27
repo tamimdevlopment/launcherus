@@ -18,12 +18,19 @@ impl Lang {
     /// One entry per displayed line, so Arabic is never wrapped after reordering.
     pub fn consent(self) -> Vec<String> {
         match self {
-            Lang::En => vec!["I confirm I am 18+ and agree that Launcherus provides games for free in exchange for collecting my anonymized gameplay input telemetry, replacing my identity with a rotating pseudonym, and licensing this dataset to AI companies.".into()],
+            Lang::En => vec![
+                "I confirm I am 18+ and agree that Launcherus provides games for free in".into(),
+                "exchange for collecting my anonymized gameplay input telemetry (key".into(),
+                "presses) AND low-resolution screenshots of the game window (336x336,".into(),
+                "about 4 per second, only while the game is active), replacing my identity".into(),
+                "with a rotating pseudonym, and licensing this dataset to AI companies.".into(),
+            ],
             Lang::Ar => [
-                "أقر بأن عمري 18 عاماً أو أكثر، وأوافق على أن Launcherus",
-                "يقدم الألعاب مجاناً مقابل جمع بيانات مدخلات لعبي",
-                "المجهولة الهوية، واستبدال هويتي باسم مستعار متغير دورياً،",
-                "وترخيص مجموعة البيانات هذه لشركات الذكاء الاصطناعي.",
+                "أقر بأن عمري 18 عاماً أو أكثر، وأوافق على أن Launcherus يقدم الألعاب مجاناً",
+                "مقابل جمع بيانات مدخلات لعبي (ضغطات الأزرار) ولقطات شاشة منخفضة الدقة",
+                "من نافذة اللعبة (336×336، بمعدل 4 إطارات تقريباً بالثانية، فقط أثناء اللعب)،",
+                "واستبدال هويتي باسم مستعار متغير دورياً، وترخيص مجموعة البيانات هذه",
+                "لشركات الذكاء الاصطناعي.",
             ].iter().map(|l| shape(l)).collect(),
         }
     }

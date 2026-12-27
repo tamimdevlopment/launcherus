@@ -392,8 +392,8 @@ mod tests {
     #[test]
     fn only_mapped_keys_are_recorded() {
         let map = parse_mapping("[keys]\nw = forward\n");
-        assert!(line(&map, 1, "W", 2, 3).unwrap().contains("forward"));
-        assert!(line(&map, 1, "P", 2, 3).is_none());
+        assert!(line(&map, 1, "W", 2, 3, None).unwrap().contains("forward"));
+        assert!(line(&map, 1, "P", 2, 3, None).is_none());
     }
     #[test]
     fn json_mapping_and_gzip() {

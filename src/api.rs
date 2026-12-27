@@ -66,6 +66,9 @@ pub fn delete_account(token: &str) -> Result<Value, String> {
 pub fn library(token: &str) -> Result<Value, String> {
     send(client().get(format!("{BASE}/library")).bearer_auth(token))
 }
+pub fn decrypt_key(token: &str, id: u64) -> Result<Value, String> {
+    send(client().get(format!("{BASE}/games/{id}/decrypt-key")).bearer_auth(token))
+}
 pub fn acquire(token: &str, id: u64) -> Result<Value, String> {
     send(client().post(format!("{BASE}/library/acquire")).bearer_auth(token).json(&json!({"game_id":id})))
 }

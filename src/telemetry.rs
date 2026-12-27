@@ -43,9 +43,10 @@ pub fn parse_mapping(text: &str) -> HashMap<String, String> {
 }
 
 /// Keys that are not in the mapping are never recorded.
-pub fn line(map: &HashMap<String, String>, unix_ms: u64, key: &str, hold_ms: u64, delta_ms: u64) -> Option<String> {
+pub fn line(map: &HashMap<String, String>, unix_ms: u64, key: &str, hold_ms: u64, delta_ms: u64, mouse: Option<(i32, i32)>) -> Option<String> {
     let action = map.get(&key.to_uppercase())?;
-    Some(json!({"unix_ms":unix_ms,"key":key.to_uppercase(),"action":action,"hold_ms":hold_ms,"delta_ms":delta_ms}).to_string())
+    let mouse_xy = mouse.map(|(x, y)| json!([x, y])).unwrap_or(Value::Null);
+    Some(json!({"unix_ms":unix_ms,"key":key.to_uppercase(),"action":action,"hold_ms":hold_ms,"delta_ms":delta_ms,"Mouse_xy":mouse_xy}).to_string())
 }
 
 pub fn compress(jsonl: &str) -> Result<Vec<u8>, String> {
@@ -188,9 +189,10 @@ fn record(
     active: &AtomicBool,
     mut window_ok: impl FnMut() -> bool,
     mut is_down: impl FnMut(&str) -> bool,
+    mut cursor: impl FnMut() -> Option<(i32, i32)>,
 ) -> String {
     let names: Vec<&String> = map.keys().collect();
-    let mut held: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut held: HashMap<String, (u64, u64, Option<(i32, i32)>)> = HashMap::new();
     let mut chat_down = vec![false; chat_keys.len()];
     let (mut typing, mut last_press, mut out) = (false, 0u64, String::new());
 
@@ -220,10 +222,10 @@ fn record(
                 held.entry((*name).clone()).or_insert_with(|| {
                     let delta = if last_press == 0 { 0 } else { now.saturating_sub(last_press) };
                     last_press = now;
-                    (now, delta)
+                    (now, delta, cursor())
                 });
-            } else if let Some((pressed, delta)) = held.remove(*name) {
-                if let Some(event) = line(map, pressed, name, now.saturating_sub(pressed), delta) {
+            } else if let Some((pressed, delta, mouse)) = held.remove(*name) {
+                if let Some(event) = line(map, pressed, name, now.saturating_sub(pressed), delta, mouse) {
                     if out.len() + event.len() < MAX_UPLOAD {
                         out.push_str(&event);
                         out.push('\n');
@@ -237,8 +239,9 @@ fn record(
 
 #[cfg(windows)]
 fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
+    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
 
     let window_ok = || {
         let mut front = 0u32;
@@ -247,8 +250,11 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     };
     let is_down = |name: &str| {
         key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
+        let cursor = || {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut p) != 0 }.then_some((p.x, p.y))
     };
-    record(map, chat_keys, stop, active, window_ok, is_down)
+    record(map, chat_keys, stop, active, window_ok, is_down, cursor)
 }
 
 /// Linux/X11 only. Nothing here runs under Wayland: main.rs refuses to start the whole
@@ -328,7 +334,9 @@ mod x11 {
             };
             conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| (u16::from(r.mask) & (bit as u16)) != 0)
         };
-        record(map, chat_keys, stop, active, window_ok, is_down)
+        let cursor = || conn.query_pointer(root).ok().and_then(|c| c.reply().ok())
+            .map(|r| (r.root_x as i32, r.root_y as i32));
+        record(map, chat_keys, stop, active, window_ok, is_down, cursor)
     }
 }
 

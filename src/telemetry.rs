@@ -168,22 +168,6 @@ fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
     buf.into_inner()
 }
 
-    if writer.add_track(&track_conf).is_err() { return Vec::new(); }
-
-    let sample_duration = 1000 / VIDEO_FPS;
-    for (i, pkt) in h264_packets.iter().enumerate() {
-        let sample = mp4::Mp4Sample {
-            start_time: (i as u64) * (sample_duration as u64),
-            duration: sample_duration,
-            rendering_offset: 0,
-            is_sync: i == 0,
-            bytes: mp4::Bytes::from(pkt.clone()),
-        };
-        let _ = writer.write_sample(1, &sample);
-    }
-    writer.write_end().ok().map(|c| c.into_inner()).unwrap_or_default()
-}
-
 /// Bindings come from key_mapping "keys", or from the game's "config_path" file (INI/JSON).
 pub fn mapping(key_mapping: &Value, game_dir: &Path) -> HashMap<String, String> {
     if key_mapping["keys"].is_object() {
@@ -327,6 +311,86 @@ fn local_session_id(seed: u64) -> String {
     format!("{x:016x}")
 }
 
+fn hardware_info() -> Value {
+    let os = std::env::consts::OS;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let run = |args: &[&str]| -> String {
+            Command::new("powershell")
+                .args(["-NoProfile", "-Command"])
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+
+        let cpu = run(&["(Get-CimInstance Win32_Processor).Name"]);
+        let gpu = run(&["(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name"]);
+        let ram_gb = run(&["[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)"])
+            .parse::<u64>()
+            .unwrap_or(0);
+
+        json!({
+            "os": os,
+            "cpu": if cpu.is_empty() { Value::Null } else { json!(cpu) },
+            "gpu": if gpu.is_empty() { Value::Null } else { json!(gpu) },
+            "ram_gb": ram_gb,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+
+        let cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("model name"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .unwrap_or_default();
+
+        let ram_gb = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("MemTotal:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|kb| kb.parse::<u64>().ok())
+                    .map(|kb| (kb as f64 / 1_048_576.0).round() as u64)
+            })
+            .unwrap_or(0);
+
+        let gpu = Command::new("sh")
+            .args(["-c", "lspci | grep -iE 'vga|3d' | head -n1 | cut -d: -f3"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+
+        json!({
+            "os": os,
+            "cpu": if cpu.is_empty() { Value::Null } else { json!(cpu) },
+            "gpu": if gpu.is_empty() { Value::Null } else { json!(gpu) },
+            "ram_gb": ram_gb,
+        })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        json!({ "os": os, "cpu": Value::Null, "gpu": Value::Null, "ram_gb": 0 })
+    }
+}
+
 /// Builds the session_meta header line, then every event line, gzips the result, requests
 /// the 30-second nonce, calls /session/complete, and uploads to the presigned URL.
 ///
@@ -345,6 +409,7 @@ fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String,
         "anonymous_player_id": Value::Null,
         "country_code": Value::Null,
         "date": {"year": year, "month": month, "day": day},
+        "hardware": hardware_info(),
         "video": {
             "fps": VIDEO_FPS,
             "width": TARGET_W,

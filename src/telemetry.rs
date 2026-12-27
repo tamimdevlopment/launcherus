@@ -285,7 +285,7 @@ fn record(
     active: &AtomicBool,
     mut window_ok: impl FnMut() -> bool,
     mut is_down: impl FnMut(&str) -> bool,
-    mut cursor: impl FnMut() -> Option<(i32, i32)>,
+    mut cursor: impl FnMut() -> Option<(f32, f32)>,
 ) -> String {
     let names: Vec<&String> = map.keys().collect();
     let mut held: HashMap<String, (u64, u64, Option<(i32, i32)>)> = HashMap::new();
@@ -490,6 +490,8 @@ mod x11 {
                 "MOUSE1" => 1 << 8,
                 "MOUSE3" => 1 << 9,
                 "MOUSE2" => 1 << 10,
+                "MOUSE4" => 1 << 11,
+                "MOUSE5" => 1 << 12,
                 _ => return false,
             };
             conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| (u16::from(r.mask) & (bit as u16)) != 0)

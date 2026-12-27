@@ -4,38 +4,76 @@ version = "1.0.0"
 edition = "2021"
 authors = ["Launcherus"]
 description = "Open-source game launcher"
-license = "license"
+# Add a valid SPDX license expression after choosing the project's license.
+# Example: license = "MIT OR Apache-2.0"
+
 [dependencies]
 eframe = "0.29"
-reqwest = { version = "0.12", default-features = false, features = ["blocking","json","rustls-tls"] }
+
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls",
+] }
+
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 zip = "2"
 rfd = "0.15"
+
 ar-reshaper = "1"
 unicode-bidi = "0.3"
 flate2 = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-librqbit = { version = "8.1", default-features = false, features = ["rust-tls"] }
-egui_extras = { version = "0.29", features = ["http", "image"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "time",
+] }
+
+librqbit = { version = "8.1", default-features = false, features = [
+    "rust-tls",
+] }
+
+egui_extras = { version = "0.29", features = [
+    "http",
+    "image",
+] }
+
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_JobObjects",
+] }
+keyring = { version = "3", features = ["windows-native"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
-[profile.release]
-lto = true
-strip = true
-[package.metadata.deb]
-depends = "$auto, pkexec | policykit-1"
-assets = [["target/release/launcherus","usr/bin/","755"],["launcherus.desktop","usr/share/applications/","644"]]
-
-
-[target.'cfg(windows)'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = [
+    "sync-secret-service",
+    "crypto-rust",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.deb]
+depends = "$auto, pkexec | policykit-1"
+assets = [
+    ["target/release/launcherus", "usr/bin/", "755"],
+    ["launcherus.desktop", "usr/share/applications/", "644"],
+]

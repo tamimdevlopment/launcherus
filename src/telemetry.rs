@@ -318,24 +318,35 @@ fn hardware_info() -> Value {
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let run = |args: &[&str]| -> String {
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command"])
-                .args(args)
+        let ram_gb = unsafe {
+            let mut mem: MEMORYSTATUSEX = std::mem::zeroed();
+            mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut mem) != 0 {
+                (mem.ullTotalPhys as f64 / 1_073_741_824.0).round() as u64
+            } else { 0 }
+        };
+
+        let reg_val = |path: &str, key: &str| -> String {
+            Command::new("reg")
+                .args(["query", path, "/v", key])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .find(|l| l.contains(key))
+                        .and_then(|l| l.split("REG_SZ").nth(1))
+                        .map(|v| v.trim().to_string())
+                })
                 .unwrap_or_default()
         };
 
-        let cpu = run(&["(Get-CimInstance Win32_Processor).Name"]);
-        let gpu = run(&["(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name"]);
-        let ram_gb = run(&["[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)"])
-            .parse::<u64>()
-            .unwrap_or(0);
+        let cpu = reg_val(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+        let gpu = reg_val(r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000", "DriverDesc");
 
         json!({
             "os": os,
@@ -390,6 +401,7 @@ fn hardware_info() -> Value {
         json!({ "os": os, "cpu": Value::Null, "gpu": Value::Null, "ram_gb": 0 })
     }
 }
+
 
 /// Builds the session_meta header line, then every event line, gzips the result, requests
 /// the 30-second nonce, calls /session/complete, and uploads to the presigned URL.
@@ -815,7 +827,11 @@ fn spawn(
         let cap = capture(pid, &map, &chat_keys, &stop_flag, &active_flag);
         active_flag.store(false, Ordering::Relaxed);
         if !discard_flag.load(Ordering::Relaxed) {
-            let _ = tx.send(send(&token, game_id, pid, started, &map, &key_mapping, cap));
+            let res = send(&token, game_id, pid, started, &map, &key_mapping, cap);
+            if let Err(ref e) = res {
+                let _ = std::fs::write(queue_dir().join("last_error.txt"), e);
+            }
+            let _ = tx.send(res);
         }
     });
     Some(Recorder { stop, discard, active, result })

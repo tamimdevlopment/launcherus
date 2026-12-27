@@ -106,7 +106,6 @@ impl App {
         if app.token.is_some() { app.load_home(ctx); }
         app
     }
-    }
 
     /// Deletes the account server-side, then logs out locally regardless of
     /// what is still in memory (owned games, cached store pages, etc.).

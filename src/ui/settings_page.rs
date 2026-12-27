@@ -44,7 +44,8 @@ impl App {
             changed = true;
         }
         if changed { self.save_settings(); }
-
+        ui.add_space(8.0);
+        if ui.button(self.t("Log out", "تسجيل خروج")).clicked() { self.logout(); }
         ui.add_space(20.0);
         ui.separator();
         ui.add_space(8.0);

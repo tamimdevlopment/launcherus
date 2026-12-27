@@ -170,11 +170,12 @@ fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String,
     jsonl.push_str(&events);
     let _ = map; // kept in the signature for symmetry with capture(); the mapping is in key_mapping above.
 
+    let events_count = jsonl.lines().count();
     let body = compress(&jsonl)?;
     let challenge = crate::api::challenge(token, game_id)?;
     let nonce = challenge["nonce"].as_str().ok_or("NO_NONCE")?;
     let ended = (unix_ms() / 1000).min(started + 86_400);
-    let reply = crate::api::complete(token, nonce, body.len(), started, ended)?;
+    let reply = crate::api::complete(token, nonce, body.len(), started, ended, events_count)?;
     crate::api::upload(&reply["upload"], body)
 }
 

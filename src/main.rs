@@ -7,6 +7,7 @@ mod telemetry;
 mod ui;
 mod updater;
 mod theme;
+mod winjob;
 
 use eframe::egui;
 

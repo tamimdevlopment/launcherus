@@ -200,7 +200,7 @@ mod tests {
     fn rejects_wrong_hash() {
         let file = std::env::temp_dir().join(format!("launcherus-hash-{}", std::process::id()));
         std::fs::write(&file, b"abc").unwrap();
-        assert_eq!(unpack(&file, &std::env::temp_dir(), "00"), Err("SHA256_MISMATCH".to_string()));
+        assert_eq!(unpack(&file, &std::env::temp_dir(), "00", None), Err("SHA256_MISMATCH".to_string()));
         let _ = std::fs::remove_file(file);
     }
 }

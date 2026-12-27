@@ -10,6 +10,7 @@ use std::time::Duration;
 pub struct Progress {
     pub percent: AtomicU64,
     pub paused: AtomicBool,
+    pub cancelled: AtomicBool,
 }
 
 #[derive(Clone, Default)]

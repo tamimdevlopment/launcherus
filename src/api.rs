@@ -41,9 +41,9 @@ pub fn games(query: &str, sort: &str, company_id: Option<u64>) -> Result<Value, 
 pub fn challenge(token: &str, game_id: u64) -> Result<Value, String> {
     send(client().post(format!("{BASE}/session/challenge")).bearer_auth(token).json(&json!({"game_id":game_id})))
 }
-pub fn complete(token: &str, nonce: &str, size_bytes: usize, started_at: u64, ended_at: u64) -> Result<Value, String> {
+pub fn complete(token: &str, nonce: &str, size_bytes: usize, started_at: u64, ended_at: u64, events_count: usize) -> Result<Value, String> {
     send(client().post(format!("{BASE}/session/complete")).bearer_auth(token).json(
-        &json!({"nonce":nonce,"size_bytes":size_bytes,"started_at":started_at,"ended_at":ended_at})))
+        &json!({"nonce":nonce,"size_bytes":size_bytes,"started_at":started_at,"ended_at":ended_at,"events_count":events_count})))
 }
 /// PUT to the presigned URL with the headers the server signed.
 pub fn upload(target: &Value, body: Vec<u8>) -> Result<(), String> {

@@ -43,11 +43,16 @@ pub fn parse_mapping(text: &str) -> HashMap<String, String> {
 }
 
 /// Keys that are not in the mapping are never recorded.
-pub fn line(map: &HashMap<String, String>, unix_ms: u64, key: &str, hold_ms: u64, delta_ms: u64, mouse: Option<(i32, i32)>) -> Option<String> {
+pub fn line(map: &HashMap<String, String>, unix_ms: u64, key: &str, hold_ms: u64, delta_ms: u64, mouse: Option<(f32, f32)>) -> Option<String> {
     let action = map.get(&key.to_uppercase())?;
-    let mouse_xy = mouse.map(|(x, y)| json!([x, y])).unwrap_or(Value::Null);
+    let mouse_xy = mouse.map(|(x, y)| {
+        let rx = (x * 10_000.0).round() / 10_000.0;
+        let ry = (y * 10_000.0).round() / 10_000.0;
+        json!([rx, ry])
+    }).unwrap_or(Value::Null);
     Some(json!({"unix_ms":unix_ms,"key":key.to_uppercase(),"action":action,"hold_ms":hold_ms,"delta_ms":delta_ms,"Mouse_xy":mouse_xy}).to_string())
 }
+
 
 pub fn compress(jsonl: &str) -> Result<Vec<u8>, String> {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -73,20 +78,74 @@ pub fn mapping(key_mapping: &Value, game_dir: &Path) -> HashMap<String, String> 
 pub fn key_code(name: &str) -> Option<i32> {
     let name = name.to_uppercase();
     let fixed = match name.as_str() {
+        // Mouse buttons (including side buttons)
         "MOUSE1" => 0x01, "MOUSE2" => 0x02, "MOUSE3" => 0x04,
-        "TAB" => 0x09, "ENTER" => 0x0D, "SHIFT" => 0x10, "CTRL" => 0x11, "ALT" => 0x12,
-        "ESC" => 0x1B, "SPACE" => 0x20,
+        "MOUSE4" => 0x05, "MOUSE5" => 0x06,
+
+        // Core controls & modifiers
+        "BACKSPACE" => 0x08, "TAB" => 0x09, "ENTER" | "RETURN" => 0x0D,
+        "SHIFT" => 0x10, "LSHIFT" => 0xA0, "RSHIFT" => 0xA1,
+        "CTRL" | "CONTROL" => 0x11, "LCTRL" => 0xA2, "RCTRL" => 0xA3,
+        "ALT" => 0x12, "LALT" => 0xA4, "RALT" => 0xA5,
+        "PAUSE" => 0x13, "CAPSLOCK" => 0x14, "ESC" | "ESCAPE" => 0x1B,
+        "SPACE" => 0x20,
+
+        // Navigation & editing
+        "PAGEUP" | "PGUP" => 0x21, "PAGEDOWN" | "PGDN" => 0x22,
+        "END" => 0x23, "HOME" => 0x24,
         "LEFT" => 0x25, "UP" => 0x26, "RIGHT" => 0x27, "DOWN" => 0x28,
+        "INSERT" | "INS" => 0x2D, "DELETE" | "DEL" => 0x2E,
+
+        // Common punctuation / symbols (US layout standard OEM keys)
+        "SEMICOLON" | ";" => 0xBA,
+        "EQUALS" | "PLUS" | "=" => 0xBB,
+        "COMMA" | "," => 0xBC,
+        "MINUS" | "-" => 0xBD,
+        "PERIOD" | "." => 0xBE,
+        "SLASH" | "/" => 0xBF,
+        "GRAVE" | "TILDE" | "`" | "~" => 0xC0,
+        "LBRACKET" | "[" => 0xDB,
+        "BACKSLASH" | "\\" => 0xDC,
+        "RBRACKET" | "]" => 0xDD,
+        "QUOTE" | "'" => 0xDE,
+
+        // Numpad operators
+        "NUMPAD*" | "MULTIPLY" => 0x6A,
+        "NUMPAD+" | "ADD" => 0x6B,
+        "NUMPAD-" | "SUBTRACT" => 0x6D,
+        "NUMPAD." | "DECIMAL" => 0x6E,
+        "NUMPAD/" | "DIVIDE" => 0x6F,
         _ => 0,
     };
     if fixed != 0 { return Some(fixed); }
+
+    // Single ASCII alphanumeric: 'A'..'Z' (0x41..0x5A) and '0'..'9' (0x30..0x39)
     if name.len() == 1 {
         let c = name.chars().next()?;
         return c.is_ascii_alphanumeric().then_some(c as i32);
     }
-    let n: i32 = name.strip_prefix('F')?.parse().ok()?;
-    (1..=12).contains(&n).then_some(0x6F + n)
+
+    // Function keys: F1 .. F24 (VK_F1 is 0x70)
+    if let Some(rest) = name.strip_prefix('F') {
+        if let Ok(n) = rest.parse::<i32>() {
+            if (1..=24).contains(&n) {
+                return Some(0x6F + n);
+            }
+        }
+    }
+
+    // Numpad digits: NUMPAD0 .. NUMPAD9 (VK_NUMPAD0 is 0x60)
+    if let Some(rest) = name.strip_prefix("NUMPAD") {
+        if let Ok(n) = rest.parse::<i32>() {
+            if (0..=9).contains(&n) {
+                return Some(0x60 + n);
+            }
+        }
+    }
+
+    None
 }
+
 
 pub struct Recorder {
     stop: Arc<AtomicBool>,
@@ -276,9 +335,10 @@ fn record(
 
 #[cfg(windows)]
 fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
-    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
 
     let window_ok = || {
         let mut front = 0u32;
@@ -288,12 +348,29 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     let is_down = |name: &str| {
         key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
     };
-    let cursor = || {
-        let mut p = POINT { x: 0, y: 0 };
-        unsafe { GetCursorPos(&mut p) != 0 }.then_some((p.x, p.y))
+    let cursor = || -> Option<(f32, f32)> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == 0 { return None; }
+            let mut p = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut p) == 0 { return None; }
+
+            let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetClientRect(hwnd, &mut rect) == 0 { return None; }
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if w <= 0 || h <= 0 { return None; }
+
+            let mut top_left = POINT { x: 0, y: 0 };
+            if ClientToScreen(hwnd, &mut top_left) == 0 { return None; }
+
+            let nx = (p.x - top_left.x) as f32 / w as f32;
+            let ny = (p.y - top_left.y) as f32 / h as f32;
+            ((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny)).then_some((nx, ny))
+        }
     };
     record(map, chat_keys, stop, active, window_ok, is_down, cursor)
 }
+
 
 /// Linux/X11 only. Nothing here runs under Wayland: main.rs refuses to start the whole
 /// app in that case (see its doc comment), because this module has no bounded key-state
@@ -304,24 +381,69 @@ mod x11 {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 
-    /// X11 keysym for a binding name (letters, digits, and a handful of named keys).
-    /// Mirrors `key_code` above so both platforms accept the same `key_mapping` names.
+    #[cfg(target_os = "linux")]
     fn keysym_of(name: &str) -> Option<u32> {
         let name = name.to_uppercase();
         let fixed = match name.as_str() {
-            "TAB" => 0xff09, "ENTER" => 0xff0d, "SHIFT" => 0xffe1, "CTRL" => 0xffe3, "ALT" => 0xffe9,
-            "ESC" => 0xff1b, "SPACE" => 0x0020,
-            "LEFT" => 0xff51, "UP" => 0xff52, "RIGHT" => 0xff53, "DOWN" => 0xff54,
+            "BACKSPACE" => 0xff08, "TAB" => 0xff09, "ENTER" | "RETURN" => 0xff0d,
+            "SHIFT" | "LSHIFT" => 0xffe1, "RSHIFT" => 0xffe2,
+            "CTRL" | "CONTROL" | "LCTRL" => 0xffe3, "RCTRL" => 0xffe4,
+            "CAPSLOCK" => 0xffe5,
+            "ALT" | "LALT" => 0xffe9, "RALT" => 0xffea,
+            "PAUSE" => 0xff13, "ESC" | "ESCAPE" => 0xff1b, "SPACE" => 0x0020,
+    
+            "HOME" => 0xff50, "LEFT" => 0xff51, "UP" => 0xff52,
+            "RIGHT" => 0xff53, "DOWN" => 0xff54,
+            "PAGEUP" | "PGUP" => 0xff55, "PAGEDOWN" | "PGDN" => 0xff56,
+            "END" => 0xff57, "INSERT" | "INS" => 0xff63, "DELETE" | "DEL" => 0xffff,
+    
+            "SEMICOLON" | ";" => 0x003b,
+            "EQUALS" | "PLUS" | "=" => 0x003d,
+            "COMMA" | "," => 0x002c,
+            "MINUS" | "-" => 0x002d,
+            "PERIOD" | "." => 0x002e,
+            "SLASH" | "/" => 0x002f,
+            "GRAVE" | "TILDE" | "`" | "~" => 0x0060,
+            "LBRACKET" | "[" => 0x005b,
+            "BACKSLASH" | "\\" => 0x005c,
+            "RBRACKET" | "]" => 0x005d,
+            "QUOTE" | "'" => 0x0027,
+    
+            "NUMPAD*" | "MULTIPLY" => 0xffaa,
+            "NUMPAD+" | "ADD" => 0xffab,
+            "NUMPAD-" | "SUBTRACT" => 0xffad,
+            "NUMPAD." | "DECIMAL" => 0xffae,
+            "NUMPAD/" | "DIVIDE" => 0xffaf,
             _ => 0,
         };
         if fixed != 0 { return Some(fixed); }
+    
         if name.len() == 1 {
             let c = name.chars().next()?.to_ascii_lowercase();
             return c.is_ascii_alphanumeric().then_some(c as u32);
         }
-        let n: u32 = name.strip_prefix('F')?.parse().ok()?;
-        (1..=12).contains(&n).then_some(0xffbd + n)
+    
+        // F1 .. F24 (XK_F1 is 0xffbe)
+        if let Some(rest) = name.strip_prefix('F') {
+            if let Ok(n) = rest.parse::<u32>() {
+                if (1..=24).contains(&n) {
+                    return Some(0xffbd + n);
+                }
+            }
+        }
+    
+        // NUMPAD0 .. NUMPAD9 (XK_KP_0 is 0xffb0)
+        if let Some(rest) = name.strip_prefix("NUMPAD") {
+            if let Ok(n) = rest.parse::<u32>() {
+                if (0..=9).contains(&n) {
+                    return Some(0xffb0 + n);
+                }
+            }
+        }
+    
+        None
     }
+
 
     pub fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
         let Ok((conn, screen_num)) = x11rb::connect(None) else { return String::new() };
@@ -372,8 +494,19 @@ mod x11 {
             };
             conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| (u16::from(r.mask) & (bit as u16)) != 0)
         };
-        let cursor = || conn.query_pointer(root).ok().and_then(|c| c.reply().ok())
-            .map(|r| (r.root_x as i32, r.root_y as i32));
+        let cursor = || -> Option<(f32, f32)> {
+            let active = conn.get_property(false, root, net_active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+            let window = active.value32()?.next()?;
+            if window == 0 { return None; }
+        
+            let geom = conn.get_geometry(window).ok()?.reply().ok()?;
+            let ptr = conn.query_pointer(window).ok()?.reply().ok()?;
+            if geom.width == 0 || geom.height == 0 { return None; }
+        
+            let nx = ptr.win_x as f32 / geom.width as f32;
+            let ny = ptr.win_y as f32 / geom.height as f32;
+            ((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny)).then_some((nx, ny))
+        };
         record(map, chat_keys, stop, active, window_ok, is_down, cursor)
     }
 }
@@ -442,6 +575,11 @@ mod tests {
     fn windows_key_codes() {
         assert_eq!(key_code("w"), Some(0x57));
         assert_eq!(key_code("F1"), Some(0x70));
+        assert_eq!(key_code("F11"), Some(0x7A));
+        assert_eq!(key_code("F24"), Some(0x87));
+        assert_eq!(key_code("LSHIFT"), Some(0xA0));
+        assert_eq!(key_code("NUMPAD5"), Some(0x65));
+        assert_eq!(key_code("MOUSE4"), Some(0x05));
         assert_eq!(key_code("volume"), None);
     }
     #[test]

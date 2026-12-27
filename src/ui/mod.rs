@@ -75,7 +75,7 @@ impl App {
             let _ = tx.send(updater::update());
             c.request_repaint();
         });
-        App {
+                let mut app = App {
             settings: Settings::load(),
             tab: AuthTab::default(),
             email: String::new(),
@@ -100,7 +100,10 @@ impl App {
             running: None,
             confirm_delete: false,
             update: Some(rx),
-        }
+        };
+        if app.token.is_some() { app.load_home(ctx); }
+        app
+    }
     }
 
     /// Deletes the account server-side, then logs out locally regardless of
@@ -110,7 +113,20 @@ impl App {
         self.confirm_delete = false;
         self.run(ctx, move || Job::Deleted(api::delete_account(&t)));
     }
-
+    pub fn logout(&mut self) {
+        self.stop_game();
+        crate::settings::clear_token();
+        self.token = None;
+        self.email.clear();
+        self.password.clear();
+        self.username.clear();
+        self.agreed = false;
+        self.home = Value::Null;
+        self.games.clear();
+        self.owned.clear();
+        self.tab = AuthTab::Login;
+        self.page = Page::Store;
+    }
     pub fn t(&self, en: &str, ar: &str) -> String {
         self.settings.lang.t(en, ar)
     }

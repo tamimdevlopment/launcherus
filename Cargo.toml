@@ -6,7 +6,6 @@ authors = ["Launcherus"]
 description = "Open-source game launcher"
 license = "license"
 [dependencies]
-keyring = "3"
 eframe = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["blocking","json","rustls-tls"] }
 serde_json = "1"
@@ -30,3 +29,13 @@ strip = true
 [package.metadata.deb]
 depends = "$auto, pkexec | policykit-1"
 assets = [["target/release/launcherus","usr/bin/","755"],["launcherus.desktop","usr/share/applications/","644"]]
+
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

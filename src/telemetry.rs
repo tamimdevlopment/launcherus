@@ -288,7 +288,7 @@ fn record(
     mut cursor: impl FnMut() -> Option<(f32, f32)>,
 ) -> String {
     let names: Vec<&String> = map.keys().collect();
-    let mut held: HashMap<String, (u64, u64, Option<(i32, i32)>)> = HashMap::new();
+    let mut held: HashMap<String, (u64, u64, Option<(f32, f32)>)> = HashMap::new();
     let mut chat_down = vec![false; chat_keys.len()];
     let (mut typing, mut last_press, mut out) = (false, 0u64, String::new());
 

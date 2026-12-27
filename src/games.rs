@@ -17,6 +17,7 @@ pub struct Links {
     pub torrent: Option<String>,
     pub direct: Option<String>,
     pub sha256: String,
+    pub license: Option<String>,
 }
 
 pub fn dir(root: &Path, id: u64) -> PathBuf {
@@ -137,7 +138,12 @@ fn unpack(archive: &Path, target: &Path, sha256: &str) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(text)?;
     zip::ZipArchive::new(file).and_then(|mut z| z.extract(target)).map_err(text)
 }
-
+fn write_license(target: &Path, license: &Option<String>) -> Result<(), String> {
+    if let Some(l) = license {
+        std::fs::write(target.join(".launcherus-license.json"), l).map_err(text)?;
+    }
+    Ok(())
+}
 pub fn install(root: &Path, id: u64, links: &Links, progress: &Progress) -> Result<(), String> {
     let target = dir(root, id);
     std::fs::create_dir_all(&target).map_err(text)?;
@@ -158,6 +164,7 @@ pub fn install(root: &Path, id: u64, links: &Links, progress: &Progress) -> Resu
         direct(url, &part, progress)?;
         unpack(&part, &target, &links.sha256)
     });
+    let result = result.and_then(|_| write_license(&target, &links.license));
     let _ = std::fs::remove_dir_all(&work);
     result
 }

@@ -54,7 +54,17 @@ impl App {
             }
             ui.add_space(ui.available_height() * 0.6);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.heading(shape(field(&g, "title")));
+                ui.horizontal(|ui| {
+                    ui.heading(shape(field(&g, "title")));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("⋮", |ui| {
+                            if ui.button(self.t("Uninstall", "حذف من الجهاز")).clicked() {
+                                if let Err(e) = games::uninstall(&self.settings.install_dir, id) { self.message = e; }
+                                ui.close_menu();
+                            }
+                        });
+                    });
+                });
                 let exe = g["key_mapping"]["executables"][std::env::consts::OS].as_str()
                     .and_then(|p| games::executable(&self.settings.install_dir, id, p))
                     .filter(|p| p.is_file());

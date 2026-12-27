@@ -127,7 +127,7 @@ fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
         }
     }
 
-    let buf = std::io::Cursor::new(Vec::new());
+    let mut buf = std::io::Cursor::new(Vec::new());
     let config = mp4::Mp4Config {
         major_brand: str::parse("isom").unwrap(),
         minor_version: 512,
@@ -139,7 +139,7 @@ fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
         ],
         timescale: 1000,
     };
-    let Ok(mut writer) = mp4::Mp4Writer::write_start(buf, &config) else { return Vec::new() };
+    let Ok(mut writer) = mp4::Mp4Writer::write_start(&mut buf, &config) else { return Vec::new() };
     let track_conf = mp4::TrackConfig {
         track_type: mp4::TrackType::Video,
         timescale: 1000,
@@ -151,6 +151,23 @@ fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
             pic_param_set: vec![],
         }),
     };
+    if writer.add_track(&track_conf).is_err() { return Vec::new(); }
+
+    let sample_duration = 1000 / VIDEO_FPS;
+    for (i, pkt) in h264_packets.iter().enumerate() {
+        let sample = mp4::Mp4Sample {
+            start_time: (i as u64) * (sample_duration as u64),
+            duration: sample_duration,
+            rendering_offset: 0,
+            is_sync: i == 0,
+            bytes: mp4::Bytes::from(pkt.clone()),
+        };
+        let _ = writer.write_sample(1, &sample);
+    }
+    if writer.write_end().is_err() { return Vec::new(); }
+    buf.into_inner()
+}
+
     if writer.add_track(&track_conf).is_err() { return Vec::new(); }
 
     let sample_duration = 1000 / VIDEO_FPS;
@@ -469,11 +486,11 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
-        DeleteObject, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+        DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
         BI_RGB, DIB_RGB_COLORS, SRCCOPY,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetDC, GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
 
     let window_ok = || {
         let mut front = 0u32;
@@ -486,7 +503,7 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     let cursor = || -> Option<(f32, f32)> {
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd == 0 { return None; }
+            if hwnd.is_null() { return None; }
             let mut p = POINT { x: 0, y: 0 };
             if GetCursorPos(&mut p) == 0 { return None; }
 
@@ -506,14 +523,14 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     let grab_frame = || -> Option<Vec<u8>> {
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd == 0 { return None; }
+            if hwnd.is_null() { return None; }
             let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             if GetClientRect(hwnd, &mut rect) == 0 { return None; }
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             if w <= 0 || h <= 0 { return None; }
 
             let hdc_win = GetDC(hwnd);
-            if hdc_win == 0 { return None; }
+            if hdc_win.is_null() { return None; }
             let hdc_mem = CreateCompatibleDC(hdc_win);
             let hbm = CreateCompatibleBitmap(hdc_win, w, h);
             let old = SelectObject(hdc_mem, hbm);

@@ -4,8 +4,6 @@ version = "1.0.0"
 edition = "2021"
 authors = ["Launcherus"]
 description = "Open-source game launcher"
-# Add a valid SPDX license expression after choosing the project's license.
-# Example: license = "MIT OR Apache-2.0"
 
 [dependencies]
 eframe = "0.29"

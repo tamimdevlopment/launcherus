@@ -30,7 +30,9 @@ pub fn executable(root: &Path, id: u64, relative: &str) -> Option<PathBuf> {
         && Path::new(relative).components().all(|c| matches!(c, Component::Normal(_)));
     safe.then(|| dir(root, id).join(relative))
 }
-
+pub fn uninstall(root: &Path, id: u64) -> Result<(), String> {
+    std::fs::remove_dir_all(dir(root, id)).map_err(text)
+}
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }

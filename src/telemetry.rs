@@ -25,7 +25,16 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const MAX_UPLOAD: usize = 10 * 1024 * 1024;
+pub const MAX_UPLOAD: usize = 50 * 1024 * 1024;
+const TARGET_W: u32 = 336;
+const TARGET_H: u32 = 336;
+const VIDEO_FPS: u32 = 5;
+
+pub struct CaptureOutput {
+    pub events: String,
+    pub video_mp4: Vec<u8>,
+    pub frame_timestamps_ms: Vec<u64>,
+}
 
 /// key -> action, from a game's JSON ({"W":"move"}) or INI (W=move) config.
 pub fn parse_mapping(text: &str) -> HashMap<String, String> {
@@ -59,6 +68,103 @@ pub fn compress(jsonl: &str) -> Result<Vec<u8>, String> {
     gz.write_all(jsonl.as_bytes()).map_err(|e| e.to_string())?;
     let out = gz.finish().map_err(|e| e.to_string())?;
     if out.len() > MAX_UPLOAD { Err("TELEMETRY_TOO_LARGE".into()) } else { Ok(out) }
+}
+pub fn pack_session(jsonl: &str, video_mp4: &[u8]) -> Result<Vec<u8>, String> {
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let buf = std::io::Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(buf);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Zstd);
+
+    zip.start_file("telemetry.jsonl", opts).map_err(|e| e.to_string())?;
+    zip.write_all(jsonl.as_bytes()).map_err(|e| e.to_string())?;
+
+    if !video_mp4.is_empty() {
+        zip.start_file("video.mp4", opts).map_err(|e| e.to_string())?;
+        zip.write_all(video_mp4).map_err(|e| e.to_string())?;
+    }
+
+    let out = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    if out.len() > MAX_UPLOAD { Err("TELEMETRY_TOO_LARGE".into()) } else { Ok(out) }
+}
+
+fn rgb_to_yuv420(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let frame_size = w * h;
+    let mut yuv = vec![0u8; frame_size + frame_size / 2];
+    let (y_plane, uv_plane) = yuv.split_at_mut(frame_size);
+    let (u_plane, v_plane) = uv_plane.split_at_mut(frame_size / 4);
+
+    for j in 0..h {
+        for i in 0..w {
+            let idx = (j * w + i) * 3;
+            let (r, g, b) = (rgb[idx] as i32, rgb[idx + 1] as i32, rgb[idx + 2] as i32);
+            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            y_plane[j * w + i] = y.clamp(0, 255) as u8;
+
+            if j % 2 == 0 && i % 2 == 0 {
+                let uv_idx = (j / 2) * (w / 2) + (i / 2);
+                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                u_plane[uv_idx] = u.clamp(0, 255) as u8;
+                v_plane[uv_idx] = v.clamp(0, 255) as u8;
+            }
+        }
+    }
+    yuv
+}
+
+fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
+    if frames.is_empty() { return Vec::new(); }
+    let Ok(mut encoder) = openh264::encoder::Encoder::new() else { return Vec::new() };
+    let mut h264_packets = Vec::new();
+
+    for rgb in frames {
+        let yuv_bytes = rgb_to_yuv420(rgb, TARGET_W as usize, TARGET_H as usize);
+        let yuv = openh264::formats::YUVBuffer::from_vec(yuv_bytes, TARGET_W as usize, TARGET_H as usize);
+        if let Ok(bitstream) = encoder.encode(&yuv) {
+            h264_packets.push(bitstream.to_vec());
+        }
+    }
+
+    let buf = std::io::Cursor::new(Vec::new());
+    let config = mp4::Mp4Config {
+        major_brand: str::parse("isom").unwrap(),
+        minor_version: 512,
+        compatible_brands: vec![
+            str::parse("isom").unwrap(),
+            str::parse("iso2").unwrap(),
+            str::parse("avc1").unwrap(),
+            str::parse("mp41").unwrap(),
+        ],
+        timescale: 1000,
+    };
+    let Ok(mut writer) = mp4::Mp4Writer::write_start(buf, &config) else { return Vec::new() };
+    let track_conf = mp4::TrackConfig {
+        track_type: mp4::TrackType::Video,
+        timescale: 1000,
+        language: String::from("und"),
+        media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+            width: TARGET_W as u16,
+            height: TARGET_H as u16,
+            seq_param_set: vec![],
+            pic_param_set: vec![],
+        }),
+    };
+    if writer.add_track(&track_conf).is_err() { return Vec::new(); }
+
+    let sample_duration = 1000 / VIDEO_FPS;
+    for (i, pkt) in h264_packets.iter().enumerate() {
+        let sample = mp4::Mp4Sample {
+            start_time: (i as u64) * (sample_duration as u64),
+            duration: sample_duration,
+            rendering_offset: 0,
+            is_sync: i == 0,
+            bytes: mp4::Bytes::from(pkt.clone()),
+        };
+        let _ = writer.write_sample(1, &sample);
+    }
+    writer.write_end().ok().map(|c| c.into_inner()).unwrap_or_default()
 }
 
 /// Bindings come from key_mapping "keys", or from the game's "config_path" file (INI/JSON).
@@ -212,8 +318,8 @@ fn local_session_id(seed: u64) -> String {
 /// the server keeps secret; the country comes from Cloudflare's request metadata at
 /// registration) and are never sent back to the client by any endpoint, so inventing a
 /// value here would not match the real API.
-fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String, String>, key_mapping: &Value, events: String) -> Result<(), String> {
-    if events.is_empty() { return Ok(()); }
+fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String, String>, key_mapping: &Value, cap: CaptureOutput) -> Result<(), String> {
+    if cap.events.is_empty() && cap.video_mp4.is_empty() { return Ok(()); }
     let (year, month, day) = date_from_unix(started);
     let meta = json!({
         "type": "session_meta",
@@ -222,21 +328,28 @@ fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String,
         "anonymous_player_id": Value::Null,
         "country_code": Value::Null,
         "date": {"year": year, "month": month, "day": day},
+        "video": {
+            "fps": VIDEO_FPS,
+            "width": TARGET_W,
+            "height": TARGET_H,
+            "frame_timestamps_ms": cap.frame_timestamps_ms,
+        },
         "key_mapping": key_mapping,
     });
     let mut jsonl = meta.to_string();
     jsonl.push('\n');
-    jsonl.push_str(&events);
-    let _ = map; // kept in the signature for symmetry with capture(); the mapping is in key_mapping above.
+    jsonl.push_str(&cap.events);
+    let _ = map;
 
     let events_count = jsonl.lines().count();
-    let body = compress(&jsonl)?;
+    let body = pack_session(&jsonl, &cap.video_mp4)?;
     let ended = (unix_ms() / 1000).min(started + 86_400);
     if upload_session(token, game_id, started, ended, events_count, body.clone()).is_err() {
         queue(game_id, started, ended, events_count, &body);
     }
     Ok(())
 }
+
 
 fn upload_session(token: &str, game_id: u64, started: u64, ended: u64, events_count: usize, body: Vec<u8>) -> Result<(), String> {
     let challenge = crate::api::challenge(token, game_id)?;
@@ -252,9 +365,10 @@ fn queue_dir() -> std::path::PathBuf {
 }
 
 fn queue(game_id: u64, started: u64, ended: u64, events_count: usize, body: &[u8]) {
-    let name = format!("{game_id}-{started}-{ended}-{events_count}-{}.gz", unix_ms());
+    let name = format!("{game_id}-{started}-{ended}-{events_count}-{}.zst", unix_ms());
     let _ = std::fs::write(queue_dir().join(name), body);
 }
+
 
 /// Called once when the launcher starts: uploads anything saved while offline,
 /// deleting each file locally only after the server confirms it arrived.
@@ -286,21 +400,24 @@ fn record(
     mut window_ok: impl FnMut() -> bool,
     mut is_down: impl FnMut(&str) -> bool,
     mut cursor: impl FnMut() -> Option<(f32, f32)>,
-) -> String {
+    mut grab_frame: impl FnMut() -> Option<Vec<u8>>,
+) -> CaptureOutput {
     let names: Vec<&String> = map.keys().collect();
     let mut held: HashMap<String, (u64, u64, Option<(f32, f32)>)> = HashMap::new();
     let mut chat_down = vec![false; chat_keys.len()];
     let (mut typing, mut last_press, mut out) = (false, 0u64, String::new());
+    let mut last_frame = 0u64;
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut frame_timestamps_ms: Vec<u64> = Vec::new();
+    let frame_interval_ms = 1000 / VIDEO_FPS as u64;
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
         if !window_ok() {
-            // Not the game: read no keys at all and forget half-finished presses.
             held.clear();
             active.store(false, Ordering::Relaxed);
             continue;
         }
-        // Declared chat keys pause recording so typed messages are not captured.
         for (i, key) in chat_keys.iter().enumerate() {
             let now_down = is_down(key);
             if now_down && !chat_down[i] {
@@ -311,6 +428,16 @@ fn record(
         }
         active.store(!typing, Ordering::Relaxed);
         if typing { continue; }
+
+        let now = unix_ms();
+        if now.saturating_sub(last_frame) >= frame_interval_ms {
+            if let Some(rgb) = grab_frame() {
+                last_frame = now;
+                frames.push(rgb);
+                frame_timestamps_ms.push(now);
+            }
+        }
+
         for name in &names {
             if chat_keys.iter().any(|c| c.eq_ignore_ascii_case(name)) { continue; }
             let now = unix_ms();
@@ -330,15 +457,23 @@ fn record(
             }
         }
     }
-    out
+
+    let video_mp4 = encode_frames_to_mp4(&frames);
+    CaptureOutput { events: out, video_mp4, frame_timestamps_ms }
 }
 
+
 #[cfg(windows)]
-fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> String {
+fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: &AtomicBool, active: &AtomicBool) -> CaptureOutput {
+    use image::{imageops::FilterType, RgbImage};
     use windows_sys::Win32::Foundation::{POINT, RECT};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
+        DeleteObject, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetDC, GetForegroundWindow, GetWindowThreadProcessId};
 
     let window_ok = || {
         let mut front = 0u32;
@@ -368,8 +503,52 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
             ((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny)).then_some((nx, ny))
         }
     };
-    record(map, chat_keys, stop, active, window_ok, is_down, cursor)
+    let grab_frame = || -> Option<Vec<u8>> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == 0 { return None; }
+            let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetClientRect(hwnd, &mut rect) == 0 { return None; }
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if w <= 0 || h <= 0 { return None; }
+
+            let hdc_win = GetDC(hwnd);
+            if hdc_win == 0 { return None; }
+            let hdc_mem = CreateCompatibleDC(hdc_win);
+            let hbm = CreateCompatibleBitmap(hdc_win, w, h);
+            let old = SelectObject(hdc_mem, hbm);
+            let ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_win, 0, 0, SRCCOPY) != 0;
+
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..std::mem::zeroed()
+                },
+                bmiColors: [std::mem::zeroed()],
+            };
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            let copied = ok && GetDIBits(hdc_mem, hbm, 0, h as u32, bgra.as_mut_ptr() as *mut _, &mut bmi, DIB_RGB_COLORS) != 0;
+
+            SelectObject(hdc_mem, old);
+            DeleteObject(hbm);
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_win);
+            if !copied { return None; }
+
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for px in bgra.chunks_exact(4) { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
+            let img = RgbImage::from_raw(w as u32, h as u32, rgb)?;
+            Some(image::imageops::resize(&img, TARGET_W, TARGET_H, FilterType::Triangle).into_raw())
+        }
+    };
+    record(map, chat_keys, stop, active, window_ok, is_down, cursor, grab_frame)
 }
+
 
 
 /// Linux/X11 only. Nothing here runs under Wayland: main.rs refuses to start the whole
@@ -509,7 +688,21 @@ mod x11 {
             let ny = ptr.win_y as f32 / geom.height as f32;
             ((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny)).then_some((nx, ny))
         };
-        record(map, chat_keys, stop, active, window_ok, is_down, cursor)
+        let grab_frame = || -> Option<Vec<u8>> {
+            use image::{imageops::FilterType, RgbImage};
+            use x11rb::protocol::xproto::ImageFormat;
+            let active = conn.get_property(false, root, net_active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+            let window = active.value32()?.next()?;
+            if window == 0 { return None; }
+            let geom = conn.get_geometry(window).ok()?.reply().ok()?;
+            if geom.width == 0 || geom.height == 0 { return None; }
+            let img_reply = conn.get_image(ImageFormat::Z_PIXMAP, window, 0, 0, geom.width, geom.height, !0).ok()?.reply().ok()?;
+            let mut rgb = Vec::with_capacity((geom.width as usize) * (geom.height as usize) * 3);
+            for px in img_reply.data.chunks_exact(4) { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
+            let img = RgbImage::from_raw(geom.width as u32, geom.height as u32, rgb)?;
+            Some(image::imageops::resize(&img, TARGET_W, TARGET_H, FilterType::Triangle).into_raw())
+        };
+        record(map, chat_keys, stop, active, window_ok, is_down, cursor, grab_frame)
     }
 }
 
@@ -522,7 +715,7 @@ fn spawn(
     map: HashMap<String, String>,
     chat_keys: Vec<String>,
     key_mapping: Value,
-    capture: fn(u32, &HashMap<String, String>, &[String], &AtomicBool, &AtomicBool) -> String,
+    capture: fn(u32, &HashMap<String, String>, &[String], &AtomicBool, &AtomicBool) -> CaptureOutput,
 ) -> Option<Recorder> {
     if map.is_empty() { return None; }
     let stop = Arc::new(AtomicBool::new(false));
@@ -532,14 +725,15 @@ fn spawn(
     let (stop_flag, active_flag, discard_flag) = (stop.clone(), active.clone(), discard.clone());
     std::thread::spawn(move || {
         let started = unix_ms() / 1000;
-        let jsonl = capture(pid, &map, &chat_keys, &stop_flag, &active_flag);
+        let cap = capture(pid, &map, &chat_keys, &stop_flag, &active_flag);
         active_flag.store(false, Ordering::Relaxed);
         if !discard_flag.load(Ordering::Relaxed) {
-            let _ = tx.send(send(&token, game_id, pid, started, &map, &key_mapping, jsonl));
+            let _ = tx.send(send(&token, game_id, pid, started, &map, &key_mapping, cap));
         }
     });
     Some(Recorder { stop, discard, active, result })
 }
+
 
 #[cfg(windows)]
 pub fn start(token: String, game_id: u64, pid: u32, map: HashMap<String, String>, chat_keys: Vec<String>, key_mapping: Value) -> Option<Recorder> {

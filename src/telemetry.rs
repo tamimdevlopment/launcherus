@@ -250,7 +250,8 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
     };
     let is_down = |name: &str| {
         key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
-        let cursor = || {
+    };
+    let cursor = || {
         let mut p = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut p) != 0 }.then_some((p.x, p.y))
     };

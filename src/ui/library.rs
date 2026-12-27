@@ -13,9 +13,12 @@ impl App {
         let percent = d.progress.percent.load(Ordering::Relaxed);
         ui.add(egui::ProgressBar::new(percent as f32 / 100.0).show_percentage());
         let paused = d.progress.paused.load(Ordering::Relaxed);
-        let label = if paused { self.t("Resume", "استئناف") } else { self.t("Pause", "إيقاف مؤقت") };
+                let label = if paused { self.t("Resume", "استئناف") } else { self.t("Pause", "إيقاف مؤقت") };
         if ui.button(label).clicked() {
             d.progress.paused.store(!paused, Ordering::Relaxed);
+        }
+        if ui.button(self.t("Cancel", "إلغاء")).clicked() {
+            d.progress.cancelled.store(true, Ordering::Relaxed);
         }
     }
 

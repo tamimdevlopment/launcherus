@@ -183,6 +183,7 @@ impl App {
                     torrent: get("magnet_uri").or_else(|| get("torrent_url")),
                     direct: get("direct_fallback_url"),
                     sha256: get("sha256_hash").unwrap_or_default(),
+                    license: get("license"),
                 };
             games::install(&root, id, &links, &shared, key.as_deref())
         });

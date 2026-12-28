@@ -126,10 +126,10 @@ impl LiveVideo {
         use openh264::encoder::{Encoder, EncoderConfig, UsageType};
         use openh264::OpenH264API;
 
-        let mut cfg = EncoderConfig::new();
-        cfg.max_bitrate = 80_000;
-        cfg.max_frame_rate = VIDEO_FPS as f32;
-        cfg.usage_type = UsageType::ScreenContentRealTime;
+        let cfg = EncoderConfig::new()
+            .set_bitrate_bps(80_000)
+            .max_frame_rate(VIDEO_FPS as f32)
+            .usage_type(UsageType::ScreenContentRealTime);
 
         Self {
             enc: Encoder::with_api_config(OpenH264API::from_source(), cfg).ok(),

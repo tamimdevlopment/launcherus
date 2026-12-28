@@ -123,8 +123,14 @@ struct LiveVideo {
 
 impl LiveVideo {
     fn new() -> Self {
-        Self { enc: openh264::encoder::Encoder::new().ok(), sps: vec![], pps: vec![], pkts: vec![] }
+        use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType};
+        let cfg = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(80_000))
+            .max_frame_rate(FrameRate::from_hz(VIDEO_FPS as f32))
+            .usage_type(UsageType::ScreenContentRealTime);
+        Self { enc: Encoder::with_config(cfg).ok(), sps: vec![], pps: vec![], pkts: vec![] }
     }
+
 
     fn push(&mut self, rgb: &[u8]) {
         let Some(enc) = self.enc.as_mut() else { return };

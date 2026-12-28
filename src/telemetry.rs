@@ -114,111 +114,81 @@ fn rgb_to_yuv420(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     yuv
 }
 
-fn encode_frames_to_mp4(frames: &[Vec<u8>]) -> Vec<u8> {
-    if frames.is_empty() { return Vec::new(); }
-    let Ok(mut encoder) = openh264::encoder::Encoder::new() else { return Vec::new() };
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
-    let mut avcc_samples: Vec<(Vec<u8>, bool)> = Vec::new();
+struct LiveVideo {
+    enc: Option<openh264::encoder::Encoder>,
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+    pkts: Vec<(Vec<u8>, bool)>,
+}
 
-    let split_nals = |data: &[u8]| -> Vec<Vec<u8>> {
-        let mut nals = Vec::new();
-        let mut i = 0;
-        while i < data.len() {
-            let start = if i + 4 <= data.len() && data[i..i + 4] == [0, 0, 0, 1] {
-                i + 4
-            } else if i + 3 <= data.len() && data[i..i + 3] == [0, 0, 1] {
-                i + 3
-            } else {
-                i += 1;
-                continue;
-            };
-            let mut end = start;
-            while end < data.len() {
-                if (end + 4 <= data.len() && data[end..end + 4] == [0, 0, 0, 1])
-                    || (end + 3 <= data.len() && data[end..end + 3] == [0, 0, 1])
-                {
-                    break;
-                }
-                end += 1;
-            }
-            if end > start {
-                nals.push(data[start..end].to_vec());
-            }
-            i = end;
-        }
-        nals
-    };
+impl LiveVideo {
+    fn new() -> Self {
+        Self { enc: openh264::encoder::Encoder::new().ok(), sps: vec![], pps: vec![], pkts: vec![] }
+    }
 
-    for rgb in frames {
+    fn push(&mut self, rgb: &[u8]) {
+        let Some(enc) = self.enc.as_mut() else { return };
         let yuv_bytes = rgb_to_yuv420(rgb, TARGET_W as usize, TARGET_H as usize);
         let yuv = openh264::formats::YUVBuffer::from_vec(yuv_bytes, TARGET_W as usize, TARGET_H as usize);
-        if let Ok(bitstream) = encoder.encode(&yuv) {
-            let raw = bitstream.to_vec();
-            let mut sample_buf = Vec::new();
-            let mut is_idr = false;
-            for nal in split_nals(&raw) {
-                let nal_type = nal[0] & 0x1F;
-                if nal_type == 7 {
-                    if sps.is_empty() { sps = nal; }
-                } else if nal_type == 8 {
-                    if pps.is_empty() { pps = nal; }
-                } else {
-                    if nal_type == 5 { is_idr = true; }
-                    sample_buf.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-                    sample_buf.extend_from_slice(&nal);
+        let Ok(bs) = enc.encode(&yuv) else { return };
+        let raw = bs.to_vec();
+
+        let mut buf = Vec::new();
+        let mut idr = false;
+        let mut i = 0;
+        while i < raw.len() {
+            let s = if raw[i..].starts_with(&[0, 0, 0, 1]) { i + 4 }
+                    else if raw[i..].starts_with(&[0, 0, 1]) { i + 3 }
+                    else { i += 1; continue; };
+            let mut e = s;
+            while e < raw.len() && !raw[e..].starts_with(&[0, 0, 0, 1]) && !raw[e..].starts_with(&[0, 0, 1]) { e += 1; }
+            if e > s {
+                let nal = &raw[s..e];
+                match nal[0] & 0x1F {
+                    7 => if self.sps.is_empty() { self.sps = nal.to_vec(); },
+                    8 => if self.pps.is_empty() { self.pps = nal.to_vec(); },
+                    t => {
+                        if t == 5 { idr = true; }
+                        buf.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+                        buf.extend_from_slice(nal);
+                    }
                 }
             }
-            if !sample_buf.is_empty() {
-                avcc_samples.push((sample_buf, is_idr));
-            }
+            i = e;
         }
+        if !buf.is_empty() { self.pkts.push((buf, idr)); }
     }
 
-    if sps.is_empty() || pps.is_empty() || avcc_samples.is_empty() {
-        return Vec::new();
-    }
-
-    let mut buf = std::io::Cursor::new(Vec::new());
-    let config = mp4::Mp4Config {
-        major_brand: str::parse("isom").unwrap(),
-        minor_version: 512,
-        compatible_brands: vec![
-            str::parse("isom").unwrap(),
-            str::parse("iso2").unwrap(),
-            str::parse("avc1").unwrap(),
-            str::parse("mp41").unwrap(),
-        ],
-        timescale: 1000,
-    };
-    let Ok(mut writer) = mp4::Mp4Writer::write_start(&mut buf, &config) else { return Vec::new() };
-    let track_conf = mp4::TrackConfig {
-        track_type: mp4::TrackType::Video,
-        timescale: 1000,
-        language: String::from("und"),
-        media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
-            width: TARGET_W as u16,
-            height: TARGET_H as u16,
-            seq_param_set: sps,
-            pic_param_set: pps,
-        }),
-    };
-    if writer.add_track(&track_conf).is_err() { return Vec::new(); }
-
-    let sample_duration = 1000 / VIDEO_FPS;
-    for (i, (pkt, is_sync)) in avcc_samples.into_iter().enumerate() {
-        let sample = mp4::Mp4Sample {
-            start_time: (i as u64) * (sample_duration as u64),
-            duration: sample_duration,
-            rendering_offset: 0,
-            is_sync,
-            bytes: mp4::Bytes::from(pkt),
+    fn finish(self) -> Vec<u8> {
+        if self.sps.is_empty() || self.pps.is_empty() || self.pkts.is_empty() { return vec![]; }
+        let mut out = std::io::Cursor::new(Vec::new());
+        let cfg = mp4::Mp4Config {
+            major_brand: "isom".parse().unwrap(),
+            minor_version: 512,
+            compatible_brands: vec!["isom".parse().unwrap(), "iso2".parse().unwrap(), "avc1".parse().unwrap(), "mp41".parse().unwrap()],
+            timescale: 1000,
         };
-        let _ = writer.write_sample(1, &sample);
+        let Ok(mut w) = mp4::Mp4Writer::write_start(&mut out, &cfg) else { return vec![] };
+        let trk = mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 1000,
+            language: "und".into(),
+            media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+                width: TARGET_W as u16, height: TARGET_H as u16, seq_param_set: self.sps, pic_param_set: self.pps,
+            }),
+        };
+        if w.add_track(&trk).is_err() { return vec![]; }
+        let dur = 1000 / VIDEO_FPS;
+        for (i, (bytes, is_sync)) in self.pkts.into_iter().enumerate() {
+            let _ = w.write_sample(1, &mp4::Mp4Sample {
+                start_time: i as u64 * dur as u64, duration: dur, rendering_offset: 0, is_sync, bytes: bytes.into(),
+            });
+        }
+        if w.write_end().is_err() { return vec![]; }
+        out.into_inner()
     }
-    if writer.write_end().is_err() { return Vec::new(); }
-    buf.into_inner()
 }
+
 
 
 /// Bindings come from key_mapping "keys", or from the game's "config_path" file (INI/JSON).
@@ -561,7 +531,7 @@ fn record(
     let mut chat_down = vec![false; chat_keys.len()];
     let (mut typing, mut last_press, mut out) = (false, 0u64, String::new());
     let mut last_frame = 0u64;
-    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut video = LiveVideo::new();
     let mut frame_timestamps_ms: Vec<u64> = Vec::new();
     let frame_interval_ms = 1000 / VIDEO_FPS as u64;
 
@@ -587,7 +557,7 @@ fn record(
         if now.saturating_sub(last_frame) >= frame_interval_ms {
             if let Some(rgb) = grab_frame() {
                 last_frame = now;
-                frames.push(rgb);
+                video.push(&rgb);
                 frame_timestamps_ms.push(now);
             }
         }
@@ -612,7 +582,7 @@ fn record(
         }
     }
 
-    let video_mp4 = encode_frames_to_mp4(&frames);
+    let video_mp4 = video.finish();
     CaptureOutput { events: out, video_mp4, frame_timestamps_ms }
 }
 

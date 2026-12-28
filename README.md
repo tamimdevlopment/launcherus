@@ -38,7 +38,7 @@
 
 1. **Free Access Model:** Launcherus provides games free of charge in exchange for collecting **anonymized in-game key-press timing telemetry** used to train gameplay AI models.
 2. **Strict Focus Boundaries:** Input telemetry is recorded **exclusively while a game window is in the foreground**, and pauses automatically whenever in-game chat is open.
-3. **Zero Surveillance:** Launcherus **never** captures audio/microphone input, screenshots, screen recordings, or background desktop activity.
+3. **Zero Surveillance:** Launcherus **never** captures audio input or background desktop activity.
 4. **Full Control:** You can permanently delete your account and halt all data collection at any time via **Settings → Delete Account**.
 
 ---

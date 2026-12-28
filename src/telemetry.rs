@@ -605,12 +605,30 @@ fn capture(pid: u32, map: &HashMap<String, String>, chat_keys: &[String], stop: 
      }
  };
 
-    let window_ok = || {
-         let mut front = 0u32;
-         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
-         is_game_pid(front)
-     };
-
+        let games_root = crate::settings::data_dir().join("Games");
+        let window_ok = || {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            unsafe {
+                let mut front = 0u32;
+                GetWindowThreadProcessId(GetForegroundWindow(), &mut front);
+                if front == 0 { return false; }
+                if is_game_pid(front) { return true; }
+    
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, front);
+                if handle.is_null() { return false; }
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+                CloseHandle(handle);
+                if !ok { return false; }
+    
+                let exe_path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+                exe_path.starts_with(&games_root)
+            }
+        };
     let is_down = |name: &str| {
         key_code(name).is_some_and(|code| unsafe { GetAsyncKeyState(code) } as u16 & 0x8000 != 0)
     };

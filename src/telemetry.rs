@@ -265,13 +265,10 @@ pub struct Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        // Still recording when dropped: consent was withdrawn, so discard.
-        if !self.stop.load(Ordering::Relaxed) {
-            self.discard.store(true, Ordering::Relaxed);
-            self.stop.store(true, Ordering::Relaxed);
-        }
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
+
 
 impl Recorder {
     /// Ends the session and, unless it was discarded, uploads it.
@@ -436,9 +433,16 @@ fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String,
     let _ = map;
 
     let events_count = jsonl.lines().count();
-    let body = pack_session(&jsonl, &cap.video_mp4)?;
+    let body = match pack_session(&jsonl, &cap.video_mp4) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = std::fs::write(queue_dir().join("last_error.txt"), format!("PACK_ERR: {e}"));
+            return Err(e);
+        }
+    };
     let ended = (unix_ms() / 1000).min(started + 86_400);
-    if upload_session(token, game_id, started, ended, events_count, body.clone()).is_err() {
+    if let Err(e) = upload_session(token, game_id, started, ended, events_count, body.clone()) {
+        let _ = std::fs::write(queue_dir().join("last_error.txt"), format!("UPLOAD_ERR: {e}"));
         queue(game_id, started, ended, events_count, &body);
     }
     Ok(())

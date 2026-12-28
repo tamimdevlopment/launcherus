@@ -409,6 +409,9 @@ fn hardware_info() -> Value {
 /// registration) and are never sent back to the client by any endpoint, so inventing a
 /// value here would not match the real API.
 fn send(token: &str, game_id: u64, pid: u32, started: u64, map: &HashMap<String, String>, key_mapping: &Value, cap: CaptureOutput) -> Result<(), String> {
+    let _ = std::fs::OpenOptions::new().create(true).append(true)
+    .open(queue_dir().join("debug_trace.txt"))
+    .and_then(|mut f| writeln!(f, "SEND_CALLED: events_len={}, video_len={}", cap.events.len(), cap.video_mp4.len()));
     if cap.events.is_empty() && cap.video_mp4.is_empty() { return Ok(()); }
     let (year, month, day) = date_from_unix(started);
     let meta = json!({
@@ -876,6 +879,7 @@ fn spawn(
     capture: fn(u32, &HashMap<String, String>, &[String], &AtomicBool, &AtomicBool) -> CaptureOutput,
 ) -> Option<Recorder> {
     if map.is_empty() { return None; }
+    let _ = std::fs::write(queue_dir().join("debug_trace.txt"), format!("STARTED: keys={}\n", map.len()));
     let stop = Arc::new(AtomicBool::new(false));
     let active = Arc::new(AtomicBool::new(false));
     let discard = Arc::new(AtomicBool::new(false));

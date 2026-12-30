@@ -3,6 +3,18 @@ use crate::i18n::Lang;
 use crate::settings::set_autostart;
 use eframe::egui;
 
+const RUNTIME_EXE_NAME_WIN: &str = "TurboWarp.exe";
+const RUNTIME_EXE_NAME_LINUX: &str = "turbowarp";
+
+fn shared_runtime_path() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        let pf = std::env::var_os("ProgramFiles")?;
+        Some(std::path::PathBuf::from(pf).join("Launcherus").join("win-unpacked").join(RUNTIME_EXE_NAME_WIN))
+    } else {
+        let p = std::path::PathBuf::from("/usr/lib/launcherus/linux-unpacked").join(RUNTIME_EXE_NAME_LINUX);
+        p.is_file().then_some(p)
+    }
+}
 impl App {
     pub(super) fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() { self.message = e; }
@@ -12,7 +24,17 @@ impl App {
         let mut changed = false;
         if ui.button(self.t("Back", "رجوع")).clicked() { self.page = Page::Store; }
         ui.heading(self.t("Settings", "الإعدادات"));
-
+        let label = self.t("Open launcherus engine", "فتح محرك launcherus");
+        if ui.button(label).clicked() {
+            match shared_runtime_path() {
+                Some(path) if path.is_file() => {
+                    if let Err(e) = std::process::Command::new(path).spawn() {
+                        self.message = e.to_string();
+                    }
+                }
+                _ => self.message = "TURBOWARP_RUNTIME_NOT_FOUND".into(),
+            }
+        }
         let (dark, light) = (self.t("Dark", "داكن"), self.t("Light", "فاتح"));
         ui.horizontal(|ui| {
             changed |= ui.selectable_value(&mut self.settings.light, false, dark).changed();

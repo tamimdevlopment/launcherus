@@ -4,7 +4,7 @@ use crate::settings::set_autostart;
 use eframe::egui;
 
 const RUNTIME_EXE_NAME_WIN: &str = "TurboWarp.exe";
-const RUNTIME_EXE_NAME_LINUX: &str = "turbowarp";
+const RUNTIME_EXE_NAME_LINUX: &str = "turbowarp-desktop";
 
 fn shared_runtime_path() -> Option<std::path::PathBuf> {
     if cfg!(windows) {

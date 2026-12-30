@@ -8,6 +8,8 @@ OutputDir=..\dist
 OutputBaseFilename=Launcherus-{#Tag}-Windows-x64-Setup
 [Files]
 Source: "..\target\release\launcherus.exe"; DestDir: "{app}"
+Source: "..\win-unpacked\*"; DestDir: "{app}\win-unpacked"; Flags: recursesubdirs createallsubdirs
+Source: "..\cloudflared.exe"; DestDir: "{app}"
 [Dirs]
 Name: "{commonappdata}\Launcherus\Games"; Permissions: users-modify
 [Icons]

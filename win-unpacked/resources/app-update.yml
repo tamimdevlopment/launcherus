@@ -1,0 +1,4 @@
+owner: TurboWarp
+repo: desktop
+provider: github
+updaterCacheDirName: turbowarp-desktop-updater

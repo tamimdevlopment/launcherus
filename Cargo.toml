@@ -83,6 +83,6 @@ depends = "$auto, pkexec | policykit-1"
 assets = [
     ["target/release/launcherus", "usr/bin/", "755"],
     ["launcherus.desktop", "usr/share/applications/", "644"],
-    ["linux-unpacked/*", "usr/lib/launcherus/linux-unpacked/", "644"],
+    ["linux-unpacked/*", "usr/lib/launcherus/linux-unpacked/", "755"],
     ["cloudflared-linux", "usr/lib/launcherus/", "755"],
 ]
